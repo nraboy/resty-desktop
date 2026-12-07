@@ -48,6 +48,7 @@ import {
   supportsInsecureTls,
 } from "../lib/backends";
 import { formatRelative, formatRepoSize, formatTimestamp } from "../lib/format";
+import { uniqueCopyName } from "../lib/utils";
 import Button from "../components/Button";
 import ActionButton from "../components/ActionButton";
 import Input from "../components/Input";
@@ -753,17 +754,6 @@ export default function RepositoriesPage() {
       .finally(() => setEditSecretsLoading(false));
   };
 
-  /** A name not already used by an existing repo, appending " (copy)" then numbered
-   *  variants. Repo names are not DB-unique — this is a usability nicety so a run of
-   *  duplicates isn't 50 rows with identical names, not a constraint. */
-  const uniqueCopyName = (base: string, existing: Repository[]): string => {
-    const used = new Set(existing.map((r) => r.name));
-    let candidate = `${base} (copy)`;
-    let n = 2;
-    while (used.has(candidate)) candidate = `${base} (copy ${n++})`;
-    return candidate;
-  };
-
   // Opens the add modal prefilled from `repo`. Loads password + credentials together,
   // not as two independent promises, for the same reason openEditModal does: a partial
   // load is never safe to submit from. The failure mode differs from the edit modal's
@@ -775,7 +765,7 @@ export default function RepositoriesPage() {
     setError("");
     const remote = isRemoteRepo(repo.path);
     setDuplicateSource(repo);
-    setForm({ name: uniqueCopyName(repo.name, repos), path: repo.path, password: "" });
+    setForm({ name: uniqueCopyName(repo.name, repos.map((r) => r.name)), path: repo.path, password: "" });
     setPathMode(remote ? "remote" : "local");
     setReadOnly(repo.readOnly);
     setInsecureTls(repo.insecureTls);

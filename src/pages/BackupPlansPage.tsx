@@ -538,6 +538,10 @@ export default function BackupPlansPage() {
               label: "Edit Plan",
               onClick: () => navigate(`/backup-plans/${contextMenu.plan.id}`),
             },
+            {
+              label: "Duplicate Plan…",
+              onClick: () => navigate(`/backup-plans/new?from=${encodeURIComponent(contextMenu.plan.id)}`),
+            },
             { separator: true },
             {
               label: "Run Backup",

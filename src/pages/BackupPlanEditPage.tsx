@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   checkFullDiskAccess,
@@ -15,7 +15,7 @@ import {
 import type { FullDiskAccessStatus } from "../lib/invoke";
 import type { BackupPlan, ExcludeFile, PlanWebhook, Repository, WebhookPreview, WebhookProvider } from "../lib/types";
 import { MAX_PACK_SIZE_MIB, MIN_PACK_SIZE_MIB } from "../lib/config";
-import { EMPTY_RETENTION_FIELDS, isWindows, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields } from "../lib/utils";
+import { EMPTY_RETENTION_FIELDS, isWindows, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, uniqueCopyName } from "../lib/utils";
 import type { RetentionFields as RetentionFieldValues } from "../lib/utils";
 import ActionButton from "../components/ActionButton";
 import Button from "../components/Button";
@@ -142,6 +142,10 @@ export default function BackupPlanEditPage() {
   const { planId } = useParams<{ planId: string }>();
   const navigate = useNavigate();
   const isNew = planId === "new";
+  // "Duplicate Plan…": a new plan prefilled from an existing one. Nothing is saved until the
+  // user clicks Create Plan.
+  const [searchParams] = useSearchParams();
+  const copyFromId = isNew ? searchParams.get("from") : null;
 
   const [repos, setRepos] = useState<Repository[]>([]);
   const [loading, setLoading] = useState(true);
@@ -208,10 +212,11 @@ export default function BackupPlanEditPage() {
         const [allRepos, allPlans] = await Promise.all([listRepos(), listBackupPlans()]);
         setRepos(allRepos);
 
-        if (!isNew) {
-          const plan = allPlans.find((p) => p.id === planId);
+        const sourceId = isNew ? copyFromId : planId;
+        if (sourceId) {
+          const plan = allPlans.find((p) => p.id === sourceId);
           if (plan) {
-            setName(plan.name);
+            setName(copyFromId ? uniqueCopyName(plan.name, allPlans.map((p) => p.name)) : plan.name);
             const repoStillExists = allRepos.some((r) => r.id === plan.repoId);
             setRepoId(repoStillExists ? plan.repoId : "");
             if (!repoStillExists) {
@@ -235,7 +240,9 @@ export default function BackupPlanEditPage() {
             setPackSize(plan.packSize?.toString() ?? "");
             setExcludeCloudFiles(plan.excludeCloudFiles ?? false);
             setUseFsSnapshot(plan.useFsSnapshot ?? false);
-            setWebhooks(plan.webhooks ?? []);
+            // A copy gets its own webhook ids, like every other newly created row.
+            const planWebhooks = plan.webhooks ?? [];
+            setWebhooks(copyFromId ? planWebhooks.map((w) => ({ ...w, id: crypto.randomUUID() })) : planWebhooks);
           } else {
             setError("Backup plan not found.");
           }
@@ -260,7 +267,7 @@ export default function BackupPlanEditPage() {
       }
     };
     init();
-  }, [planId, isNew]);
+  }, [planId, isNew, copyFromId]);
 
   const pickFolder = useCallback(async () => {
     const selected = await open({ directory: true, multiple: true });
@@ -617,7 +624,7 @@ export default function BackupPlanEditPage() {
       <div className="flex items-center justify-between mb-6 max-xl:flex-wrap max-xl:gap-y-3">
         <div>
           <h1 className="text-xl font-semibold text-gray-100">
-            {isNew ? "New Backup Plan" : "Edit Backup Plan"}
+            {copyFromId ? "Duplicate Backup Plan" : isNew ? "New Backup Plan" : "Edit Backup Plan"}
           </h1>
           <p className="text-sm text-gray-500 mt-0.5">
             Define what to back up and which repository to use.

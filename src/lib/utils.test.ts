@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields } from "./utils";
+import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, uniqueCopyName } from "./utils";
 
 describe("needsFullDiskAccess", () => {
   describe("~/Library paths", () => {
@@ -192,5 +192,13 @@ describe("parseRetention", () => {
       value: { keepLast: 3, keepDaily: undefined, keepWeekly: undefined, keepMonthly: 12, keepYearly: undefined },
     });
     expect(retentionToFields(undefined)).toEqual(blank);
+  });
+});
+
+describe("uniqueCopyName", () => {
+  it("appends (copy), then numbers until the name is free", () => {
+    expect(uniqueCopyName("Docs", ["Docs"])).toBe("Docs (copy)");
+    expect(uniqueCopyName("Docs", ["Docs", "Docs (copy)"])).toBe("Docs (copy 2)");
+    expect(uniqueCopyName("Docs", ["Docs (copy)", "Docs (copy 2)"])).toBe("Docs (copy 3)");
   });
 });

@@ -103,3 +103,14 @@ export function parseRetention(f: RetentionFields): { value: RetentionPolicy | u
   const value = parsed as RetentionPolicy;
   return { value };
 }
+
+/** A name not already in `existingNames`, appending " (copy)" then numbered variants. Used when
+ *  duplicating a repository or backup plan. Names are not DB-unique — this is a usability
+ *  nicety so a run of duplicates isn't a list of identical rows, not a constraint. */
+export function uniqueCopyName(base: string, existingNames: string[]): string {
+  const used = new Set(existingNames);
+  let candidate = `${base} (copy)`;
+  let n = 2;
+  while (used.has(candidate)) candidate = `${base} (copy ${n++})`;
+  return candidate;
+}
