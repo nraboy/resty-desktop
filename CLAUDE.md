@@ -81,7 +81,7 @@ src/
     SearchPage.tsx        # Full-text file search within one snapshot; index state machine — see docs/frontend.md
     RepoSearchPage.tsx    # Full-text file search across every indexed snapshot in a repo; Index All batch — see docs/frontend.md
     DiffPage.tsx          # Diff viewer between two snapshots; client-side tree, restore from diff
-    BackupPlansPage.tsx   # List/run/delete/duplicate plans; per-plan "Last run" line (newest `backup_history` attempt, manual or scheduled); backup modal with progress; auto-applies retention — see docs/frontend.md
+    BackupPlansPage.tsx   # List/run/delete/duplicate plans; filter box; per-plan "Last run" line (newest `backup_history` attempt, manual or scheduled); backup modal with progress; auto-applies retention — see docs/frontend.md
     BackupPlanEditPage.tsx # Create/edit plan: sources (Paths | List files tabs, `--files-from`; both kept sorted), tags, excludes (Simple | Expert) + exclude pattern files (`--(i)exclude-file`), retention, bandwidth limits, advanced options (pack size; Windows-only cloud-files/VSS flags), webhooks — see docs/frontend.md
     SchedulesPage.tsx     # List schedules; toggle/delete; read-only-repo warnings
     ScheduleEditPage.tsx  # Create/edit schedule (cron expr, backup plans); read-only-repo badges

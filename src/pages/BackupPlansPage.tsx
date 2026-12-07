@@ -7,11 +7,12 @@ import type { BackupOutcome, BackupPlan, BackupProgress, PlanLastRun, Repository
 import { CANCELLED_BACKUP_ERROR } from "../lib/types";
 import { formatDuration, formatPlanSources, formatRelative, formatTimestamp } from "../lib/format";
 import { useActivity } from "../lib/activity";
-import { isPermissionWarning, isWindows, needsFullDiskAccess, planReadPaths } from "../lib/utils";
+import { isPermissionWarning, isWindows, needsFullDiskAccess, planMatchesFilter, planReadPaths } from "../lib/utils";
 import { APPEND_ONLY_TITLE } from "../lib/backends";
 import Button from "../components/Button";
 import ActionButton from "../components/ActionButton";
 import Modal from "../components/Modal";
+import Input from "../components/Input";
 import EmptyState from "../components/EmptyState";
 import TruncatedText from "../components/TruncatedText";
 import ContextMenu, { type ContextMenuItemDef } from "../components/ContextMenu";
@@ -58,6 +59,8 @@ export default function BackupPlansPage() {
 
   const [fdaStatus, setFdaStatus] = useState<FullDiskAccessStatus | null>(null);
   const [fdaWarningPlan, setFdaWarningPlan] = useState<BackupPlan | null>(null);
+
+  const [filter, setFilter] = useState("");
 
   // Multi-select state
   const [selectMode, setSelectMode] = useState(false);
@@ -141,8 +144,13 @@ export default function BackupPlansPage() {
     });
   };
 
-  const allSelected = plans.length > 0 && plans.every((p) => selectedIds.has(p.id));
-  const someSelected = plans.some((p) => selectedIds.has(p.id));
+  const filtered = plans.filter((p) => planMatchesFilter(p, repoName(p.repoId), filter));
+  const allSelected = filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id));
+  const someSelected = filtered.some((p) => selectedIds.has(p.id));
+  // Selection survives filter changes (as on SnapshotsPage), so say how much of it is out of view.
+  // Counted against the loaded list, so an id already deleted isn't reported as hidden.
+  const hiddenSelected =
+    plans.filter((p) => selectedIds.has(p.id)).length - filtered.filter((p) => selectedIds.has(p.id)).length;
 
   useEffect(() => {
     if (selectAllCheckboxRef.current) {
@@ -150,12 +158,13 @@ export default function BackupPlansPage() {
     }
   }, [someSelected, allSelected]);
 
+  // Only ever adds or removes the plans currently shown; hidden selections are left alone.
   const toggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(plans.map((p) => p.id)));
-    }
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      filtered.forEach((p) => (allSelected ? next.delete(p.id) : next.add(p.id)));
+      return next;
+    });
   };
 
   const handleMultiDelete = async () => {
@@ -346,6 +355,15 @@ export default function BackupPlansPage() {
           <p className="text-sm text-gray-500 mt-0.5">Define and run backup configurations.</p>
         </div>
         <div className="flex items-center gap-3">
+          {plans.length > 0 && (
+            <Input
+              placeholder="Filter plans…"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onClear={() => setFilter("")}
+              className="w-56 max-xl:w-44"
+            />
+          )}
           {selectMode ? (
             <Button variant="secondary" onClick={exitSelectMode}>
               Cancel select
@@ -377,11 +395,12 @@ export default function BackupPlansPage() {
               type="checkbox"
               checked={allSelected}
               onChange={toggleSelectAll}
+              disabled={filtered.length === 0}
               className="rounded bg-gray-700 border-gray-600"
             />
             <span>
               {selectedIds.size > 0
-                ? `${selectedIds.size} plan${selectedIds.size !== 1 ? "s" : ""} selected`
+                ? `${selectedIds.size} plan${selectedIds.size !== 1 ? "s" : ""} selected${hiddenSelected > 0 ? ` (${hiddenSelected} hidden by filter)` : ""}`
                 : "Select all"}
             </span>
           </label>
@@ -401,9 +420,11 @@ export default function BackupPlansPage() {
           description="Create a backup plan to define what to back up and where."
           action={<Button onClick={() => navigate("/backup-plans/new")}>Create a Plan</Button>}
         />
+      ) : filtered.length === 0 ? (
+        <EmptyState title="No matching plans" description="No backup plans match your filter." />
       ) : (
         <div className="space-y-3">
-          {plans.map((plan) => (
+          {filtered.map((plan) => (
             <div
               key={plan.id}
               className={`bg-gray-900 border border-gray-800 rounded-xl px-5 py-4 flex items-center gap-4 ${selectMode && selectedIds.has(plan.id) ? "ring-1 ring-blue-500/50" : ""}`}
@@ -663,6 +684,11 @@ export default function BackupPlansPage() {
               Delete {selectedIds.size} backup plan{selectedIds.size !== 1 ? "s" : ""}?
               This only removes the plan definitions — existing snapshots are not affected.
             </p>
+            {hiddenSelected > 0 && (
+              <p className="text-sm text-amber-300 mb-4">
+                {hiddenSelected} of these {hiddenSelected === 1 ? "is" : "are"} hidden by your filter.
+              </p>
+            )}
             {multiDeleting && (
               <div className="mb-4">
                 <div className="flex justify-between text-xs text-gray-400 mb-1">

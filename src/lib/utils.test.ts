@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
+import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planMatchesFilter, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
 
 describe("needsFullDiskAccess", () => {
   describe("~/Library paths", () => {
@@ -214,5 +214,20 @@ describe("sortPaths", () => {
     const input = ["/b", "/a", "/b"];
     expect(sortPaths(input)).toEqual(["/a", "/b"]);
     expect(input).toEqual(["/b", "/a", "/b"]);
+  });
+});
+
+describe("planMatchesFilter", () => {
+  const plan = { name: "Nightly", tags: ["media"], paths: ["/home/me/Photos"], filesFrom: ["/lists/work.txt"] };
+
+  it("matches name, repository, tag, source path and list file, ignoring case", () => {
+    for (const q of ["night", "NAS", "Media", "photos", "work.txt", "  nightly  "]) {
+      expect(planMatchesFilter(plan, "Home NAS", q)).toBe(true);
+    }
+  });
+
+  it("matches everything when blank and nothing when unrelated", () => {
+    expect(planMatchesFilter(plan, "Home NAS", "   ")).toBe(true);
+    expect(planMatchesFilter(plan, "Home NAS", "offsite")).toBe(false);
   });
 });

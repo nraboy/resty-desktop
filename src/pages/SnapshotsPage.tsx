@@ -436,6 +436,15 @@ export default function SnapshotsPage() {
   const pageEntries = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const allPageSelected = pageEntries.length > 0 && pageEntries.every((s) => selectedIds.has(s.id));
   const somePageSelected = pageEntries.some((s) => selectedIds.has(s.id));
+  // Selection survives filter changes, so say how much of it the filter hides. Counted against
+  // the loaded list, so an id that no longer exists isn't reported as hidden.
+  const hiddenSelected =
+    snapshots.filter((s) => selectedIds.has(s.id)).length - filtered.filter((s) => selectedIds.has(s.id)).length;
+  const hiddenSelectedNote = hiddenSelected > 0 && (
+    <p className="text-sm text-amber-300 mb-4">
+      {hiddenSelected} of these {hiddenSelected === 1 ? "is" : "are"} hidden by your filter.
+    </p>
+  );
 
   useEffect(() => {
     if (selectAllCheckboxRef.current) {
@@ -557,7 +566,10 @@ export default function SnapshotsPage() {
 
       {selectMode && selectedIds.size > 0 && (
         <div className="mb-4 p-3 bg-amber-900/20 border border-amber-700/50 rounded-lg text-sm text-amber-300 flex items-center justify-between gap-2">
-          <span>{selectedIds.size} snapshot{selectedIds.size !== 1 ? "s" : ""} selected</span>
+          <span>
+            {selectedIds.size} snapshot{selectedIds.size !== 1 ? "s" : ""} selected
+            {hiddenSelected > 0 && ` (${hiddenSelected} hidden by filter)`}
+          </span>
           <div className="flex items-center gap-2">
             {otherRepos.length > 0 && (
               <Button
@@ -586,10 +598,14 @@ export default function SnapshotsPage() {
       )}
 
       {!loading && !refreshing && filtered.length === 0 ? (
-        <EmptyState
-          title="No snapshots"
-          description="Run a backup to create the first snapshot."
-        />
+        snapshots.length > 0 ? (
+          <EmptyState title="No matching snapshots" description="No snapshots match your filter." />
+        ) : (
+          <EmptyState
+            title="No snapshots"
+            description="Run a backup to create the first snapshot."
+          />
+        )
       ) : (
         <>
           <div className="rounded-xl border border-gray-800 overflow-hidden">
@@ -847,6 +863,7 @@ export default function SnapshotsPage() {
             <p className="text-sm text-gray-300 mb-4">
               Delete {selectedIds.size} snapshot{selectedIds.size !== 1 ? "s" : ""}? This cannot be undone.
             </p>
+            {hiddenSelectedNote}
             <label className="flex items-center gap-2 text-sm text-gray-300 mb-4">
               <input
                 type="checkbox"
@@ -927,6 +944,7 @@ export default function SnapshotsPage() {
               Copy {selectedIds.size} snapshot{selectedIds.size !== 1 ? "s" : ""} to another repository.
               Only data not already present in the destination will be transferred.
             </p>
+            {hiddenSelectedNote}
             <div className="mb-4">
               <label className="block text-xs text-gray-500 mb-1.5 uppercase tracking-wider font-medium">Destination repository</label>
               <div className="relative">

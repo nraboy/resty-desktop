@@ -120,3 +120,16 @@ export function uniqueCopyName(base: string, existingNames: string[]): string {
 export function sortPaths(paths: string[]): string[] {
   return [...new Set(paths)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 }
+
+/** Whether a backup plan matches the plan list's filter box: a case-insensitive substring of
+ *  its name, repository name, tags, source paths or path-list files. */
+export function planMatchesFilter(
+  plan: Pick<BackupPlan, "name" | "tags" | "paths" | "filesFrom">,
+  repoName: string,
+  filter: string,
+): boolean {
+  const f = filter.trim().toLowerCase();
+  if (!f) return true;
+  return [plan.name, repoName, ...plan.tags, ...plan.paths, ...(plan.filesFrom ?? [])]
+    .some((v) => v.toLowerCase().includes(f));
+}
