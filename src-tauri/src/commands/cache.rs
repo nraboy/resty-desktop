@@ -120,6 +120,10 @@ pub struct RetentionPolicy {
     pub keep_weekly: Option<u32>,
     pub keep_monthly: Option<u32>,
     pub keep_yearly: Option<u32>,
+    /// `--keep-tag`: snapshots carrying **any** of these are never removed by this policy. An
+    /// exemption only — it never makes a policy effective on its own (`has_effective_retention`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_tags: Vec<String>,
 }
 
 /// Which backup lifecycle stage a webhook triggers on. `Completed` deliberately has no

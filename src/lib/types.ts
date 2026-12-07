@@ -317,6 +317,8 @@ export interface RetentionPolicy {
   keepWeekly?: number;
   keepMonthly?: number;
   keepYearly?: number;
+  /** `--keep-tag`: snapshots with any of these are never removed by this policy. */
+  keepTags?: string[];
 }
 
 /** Settings' default retention: a template copied into new plans, never applied at backup time. */

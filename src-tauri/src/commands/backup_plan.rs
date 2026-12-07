@@ -80,6 +80,7 @@ pub fn save_default_retention(db: &AppDb, value: DefaultRetention) -> Result<(),
         keep_weekly: nz(p.keep_weekly),
         keep_monthly: nz(p.keep_monthly),
         keep_yearly: nz(p.keep_yearly),
+        keep_tags: Vec::new(),
     };
     let json = serde_json::to_string(&policy).map_err(|e| e.to_string())?;
     db.set_settings(&[
@@ -132,6 +133,7 @@ mod tests {
             keep_weekly: None,
             keep_monthly: None,
             keep_yearly: None,
+            keep_tags: Vec::new(),
         })
     }
 

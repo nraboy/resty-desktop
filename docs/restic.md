@@ -53,6 +53,16 @@ Linked from CLAUDE.md's Restic Integration summary.
 - `fetch_and_cache_stats` runs `restic stats --json` **twice** per refresh, under the same `RepoLocks` read guard: once with restic's default mode (restore-size — logical size if everything were restored, `ResticStats.total_size`), then again with `--mode raw-data` (on-disk stored size after dedup and compression, `ResticStats.raw_size`), parsed by the separate `parse_raw_data_size` (kept apart from `parse_stats_json` since the two share only `last_nonblank_line`, which `get_snapshot_stats` in snapshot.rs also uses; that command never runs raw-data mode). The raw-data call's failure is **deliberately non-fatal**: it is swallowed silently (`Err(_) => None`), `raw_size` is left `None` for that cycle, and the refresh still succeeds and caches the restore-size figures — making it fatal would turn an older-restic-binary or transient-remote-backend hiccup into a full "refresh failed" that blanks out numbers the user already had. `raw_size` is nullable in `repo_stats_cache`; a `NULL` (legacy row, or a cycle where raw-data failed) makes RepositoriesPage fall back to its pre-existing single-size display (`formatRepoSize` in `lib/format.ts`). `--mode raw-data` was chosen over a local filesystem walk (`du`) because it works identically for remote repos (S3/B2/REST/SFTP) — see docs/decisions.md.
 
 
+## Keep tags (`--keep-tag`)
+
+A plan's `retention.keep_tags` (issue #58) is an **exemption**, separate from retention's *scope*
+(the plan's tags, else paths): `build_retention_args` emits one `--keep-tag` per tag ("any of");
+the "all of" form was declined as niche. Counts are still required — keep tags alone never make a
+policy effective, since restic would then remove the untagged snapshots sharing a group with a
+tagged one. The editor also rejects a keep tag that is one of the plan's own tags (`withKeepTags`).
+Imports stay permissive. The Settings default retention has no keep tags. It protects only against
+this policy: manual delete, or another plan's retention covering the same snapshot, still removes it.
+
 ## Missing or unrunnable binary
 
 A spawn that fails (restic not installed, wrong Settings path, not executable) is mapped through

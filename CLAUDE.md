@@ -82,7 +82,7 @@ src/
     RepoSearchPage.tsx    # Full-text file search across every indexed snapshot in a repo; Index All batch — see docs/frontend.md
     DiffPage.tsx          # Diff viewer between two snapshots; client-side tree, restore from diff
     BackupPlansPage.tsx   # List/run/delete/duplicate plans; filter box; per-plan "Last run" line (newest `backup_history` attempt, manual or scheduled); backup modal with progress; auto-applies retention — see docs/frontend.md
-    BackupPlanEditPage.tsx # Create/edit plan: sources (Paths | List files tabs, `--files-from`; both kept sorted), tags, excludes (Simple | Expert) + exclude pattern files (`--(i)exclude-file`), retention, bandwidth limits, advanced options (pack size; Windows-only cloud-files/VSS flags), webhooks — see docs/frontend.md
+    BackupPlanEditPage.tsx # Create/edit plan: sources (Paths | List files tabs, `--files-from`; both kept sorted), tags, excludes (Simple | Expert) + exclude pattern files (`--(i)exclude-file`), retention (+ `--keep-tag` exemptions), bandwidth limits, advanced options (pack size; Windows-only cloud-files/VSS flags), webhooks — see docs/frontend.md
     SchedulesPage.tsx     # List schedules; toggle/delete; read-only-repo warnings
     ScheduleEditPage.tsx  # Create/edit schedule (cron expr, backup plans); read-only-repo badges
     LogsPage.tsx          # Backup history log; paginated; expandable error rows
@@ -400,6 +400,9 @@ proposing a change — several are pinned by a named test or reference a confirm
   retention will actually run. An imported plan with a hand-set zero is simply inert; a decimal,
   string or negative count in an import can't occur — `RetentionPolicy` is `Option<u32>`, so the
   bundle/Backrest parse fails (whole file refused), pinned by tests in `transfer.rs`.
+- Retention **keep tags** (`--keep-tag`, issue #58) are "any of" only, and an exemption, never a rule of
+  their own: `has_effective_retention` ignores them and the editor requires a count and rejects the
+  plan's own tags (`withKeepTags`). Don't add the "all of" form — see docs/restic.md "Keep tags"
 - The Settings **default retention policy** (issue #48) is a **creation-time template**, off and
   empty by default: the plan editor copies it into a *new* plan's fields and nothing reads it at
   backup/`forget` time. Don't turn it into run-time inheritance — retention deletes snapshots, so a

@@ -643,6 +643,7 @@ impl BackrestRetention {
                 keep_weekly: None,
                 keep_monthly: None,
                 keep_yearly: None,
+                keep_tags: Vec::new(),
             });
         }
         if let Some(tb) = &self.policy_time_bucketed {
@@ -652,6 +653,7 @@ impl BackrestRetention {
                 keep_weekly: tb.weekly,
                 keep_monthly: tb.monthly,
                 keep_yearly: tb.yearly,
+                keep_tags: Vec::new(),
             };
             let empty = policy.keep_last.is_none()
                 && policy.keep_daily.is_none()
@@ -917,6 +919,17 @@ mod tests {
                 "tags": [], "excludes": [], "retention": {retention},
                 "limitUpload": null, "limitDownload": null}}"#
         )
+    }
+
+    #[test]
+    fn retention_keep_tags_survive_a_json_round_trip_and_default_to_empty() {
+        let old: RetentionPolicy = serde_json::from_str(r#"{"keepLast":3}"#).unwrap();
+        assert!(old.keep_tags.is_empty());
+        let policy = RetentionPolicy { keep_tags: vec!["pinned".into()], ..old };
+        let json = serde_json::to_string(&policy).unwrap();
+        assert!(json.contains(r#""keepTags":["pinned"]"#), "{json}");
+        let back: RetentionPolicy = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.keep_tags, vec!["pinned".to_string()]);
     }
 
     #[test]

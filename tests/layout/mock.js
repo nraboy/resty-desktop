@@ -47,7 +47,7 @@
       paths: ["/Users/someone/Documents/very/long/path/to/the/finance/department/shared/drive/archive/2026", "/etc", "/var/log"],
       tags: [LONGTAG, "daily"], excludes: ["*.tmp", "node_modules", "# comment", "/Users/someone/Library/Caches/com.example.very.long.cache.identifier"],
       excludeIfPresent: [".nobackup"], excludeCaches: true,
-      retention: { keepLast: 5, keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepYearly: 3 },
+      retention: { keepLast: 5, keepDaily: 7, keepWeekly: 4, keepMonthly: 12, keepYearly: 3, keepTags: ["before-the-big-operating-system-upgrade-do-not-delete-ever", "pinned"] },
       limitUpload: 1000, limitDownload: 2000,
       webhooks: [{ id: "w1", url: "https://hooks.example.com/services/T00000000/B00000000/" + LONG(60, "X"), provider: "slack", stages: { started: true, completed: true, failed: true } },
                  { id: "w2", url: "https://example.com/hook", provider: "custom", stages: { started: false, completed: true, failed: true }, template: "{plan} finished: {status} ({duration})" }],

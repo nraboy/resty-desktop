@@ -1969,6 +1969,16 @@ fn build_retention_args(
         args.push("--keep-yearly".to_string());
         args.push(n.to_string());
     }
+    // One flag per tag = "any of these". restic reads a comma inside one flag as "all of these",
+    // which would protect fewer snapshots, so a comma (only possible via import) splits too. A
+    // blank is dropped: `--keep-tag ""` matches untagged snapshots.
+    for tag in retention.keep_tags.iter().flat_map(|t| t.split(',')) {
+        let tag = tag.trim();
+        if !tag.is_empty() {
+            args.push("--keep-tag".to_string());
+            args.push(tag.to_string());
+        }
+    }
 
     args
 }
@@ -2551,6 +2561,7 @@ mod tests {
             keep_weekly: Some(4),
             keep_monthly: Some(12),
             keep_yearly: Some(2),
+            keep_tags: Vec::new(),
         }
     }
 
@@ -2630,6 +2641,7 @@ mod tests {
             keep_weekly: None,
             keep_monthly: None,
             keep_yearly: None,
+            keep_tags: Vec::new(),
         };
         let args = build_retention_args(&[], &[], &policy, true);
         assert!(args.contains(&"--keep-last".to_string()));
@@ -2647,6 +2659,7 @@ mod tests {
             keep_weekly: None,
             keep_monthly: None,
             keep_yearly: None,
+            keep_tags: Vec::new(),
         };
         let args = build_retention_args(&[], &[], &policy, true);
         assert_eq!(args, vec!["forget", "--prune", "--json"]);
@@ -2659,6 +2672,7 @@ mod tests {
             keep_weekly: None,
             keep_monthly: None,
             keep_yearly: None,
+            keep_tags: Vec::new(),
         }
     }
 
@@ -2680,8 +2694,28 @@ mod tests {
             keep_weekly: zero,
             keep_monthly: zero,
             keep_yearly: zero,
+            keep_tags: Vec::new(),
         };
         assert_eq!(build_retention_args(&[], &[], &policy, true), vec!["forget", "--prune", "--json"]);
+    }
+
+    #[test]
+    fn retention_args_emit_one_keep_tag_flag_per_tag() {
+        let policy = RetentionPolicy {
+            keep_tags: strs(&["pinned", " ", "a, b"]),
+            ..retention(Some(1), None)
+        };
+        let args = build_retention_args(&[], &[], &policy, false);
+        assert_eq!(
+            args,
+            strs(&["forget", "--json", "--keep-last", "1", "--keep-tag", "pinned", "--keep-tag", "a", "--keep-tag", "b"])
+        );
+    }
+
+    #[test]
+    fn keep_tags_alone_are_not_an_effective_retention_policy() {
+        let policy = RetentionPolicy { keep_tags: strs(&["pinned"]), ..retention(None, None) };
+        assert!(!has_effective_retention(&policy));
     }
 
     #[test]

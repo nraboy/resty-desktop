@@ -15,7 +15,7 @@ import {
 import type { FullDiskAccessStatus } from "../lib/invoke";
 import type { BackupPlan, ExcludeFile, PlanWebhook, Repository, WebhookPreview, WebhookProvider } from "../lib/types";
 import { MAX_PACK_SIZE_MIB, MIN_PACK_SIZE_MIB } from "../lib/config";
-import { EMPTY_RETENTION_FIELDS, isWindows, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "../lib/utils";
+import { EMPTY_RETENTION_FIELDS, isWindows, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, sortPaths, uniqueCopyName, mergeTags, withKeepTags } from "../lib/utils";
 import type { RetentionFields as RetentionFieldValues } from "../lib/utils";
 import ActionButton from "../components/ActionButton";
 import Button from "../components/Button";
@@ -170,6 +170,8 @@ export default function BackupPlanEditPage() {
   const [excludeIfPresentInput, setExcludeIfPresentInput] = useState("");
   const [excludeCaches, setExcludeCaches] = useState(false);
   const [retention, setRetention] = useState<RetentionFieldValues>(EMPTY_RETENTION_FIELDS);
+  const [keepTags, setKeepTags] = useState<string[]>([]);
+  const [keepTagInput, setKeepTagInput] = useState("");
   // True when the fields were seeded from Settings' default retention policy (new plans only).
   const [retentionFromDefault, setRetentionFromDefault] = useState(false);
   const [limitUpload, setLimitUpload] = useState("");
@@ -235,6 +237,7 @@ export default function BackupPlanEditPage() {
             setExcludeIfPresent(plan.excludeIfPresent);
             setExcludeCaches(plan.excludeCaches);
             setRetention(retentionToFields(plan.retention));
+            setKeepTags(plan.retention?.keepTags ?? []);
             setLimitUpload(plan.limitUpload?.toString() ?? "");
             setLimitDownload(plan.limitDownload?.toString() ?? "");
             setPackSize(plan.packSize?.toString() ?? "");
@@ -330,6 +333,11 @@ export default function BackupPlanEditPage() {
   }, [tagInput, tags]);
 
   const removeTag = useCallback((t: string) => setTags((prev) => prev.filter((x) => x !== t)), []);
+
+  const addKeepTag = useCallback(() => {
+    setKeepTags((prev) => mergeTags(prev, keepTagInput));
+    setKeepTagInput("");
+  }, [keepTagInput]);
 
   const addExclude = useCallback(() => {
     const v = excludeInput.trim();
@@ -559,6 +567,9 @@ export default function BackupPlanEditPage() {
     };
     const parsedRetention = parseRetention(retention);
     if ("error" in parsedRetention) { setError(parsedRetention.error); return; }
+    // Like the plan's tags, a keep tag typed but not yet added still counts.
+    const fullRetention = withKeepTags(parsedRetention.value, mergeTags(keepTags, keepTagInput), effectiveTags);
+    if ("error" in fullRetention) { setError(fullRetention.error); return; }
 
     setSaving(true);
     setError("");
@@ -579,7 +590,7 @@ export default function BackupPlanEditPage() {
         excludes,
         excludeIfPresent,
         excludeCaches,
-        retention: parsedRetention.value,
+        retention: fullRetention.value,
         limitUpload: toNum(limitUpload),
         limitDownload: toNum(limitDownload),
         webhooks,
@@ -1094,6 +1105,39 @@ export default function BackupPlanEditPage() {
           <p className="mt-3 text-xs text-gray-500">
             Pre-filled from your default retention policy in Settings. Clear the fields to skip retention.
           </p>
+        )}
+        <h3 className="text-xs font-medium text-gray-400 mt-4 mb-1">Always keep snapshots tagged</h3>
+        <p className="text-xs text-gray-500 mb-2">
+          This policy never removes a snapshot that has any of these tags.
+        </p>
+        <div className="flex gap-2">
+          <Input
+            placeholder="Add tag to keep…"
+            value={keepTagInput}
+            onChange={(e) => setKeepTagInput(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && addKeepTag()}
+            className="flex-1"
+          />
+          <Button variant="secondary" size="sm" onClick={addKeepTag}>Add</Button>
+        </div>
+        {keepTags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {keepTags.map((t) => (
+              <span
+                key={t}
+                className="inline-flex items-center gap-1 text-xs bg-blue-900/40 text-blue-300 border border-blue-700/50 px-2 py-0.5 rounded-full break-all"
+              >
+                {t}
+                <button
+                  onClick={() => setKeepTags((prev) => prev.filter((x) => x !== t))}
+                  title="Remove tag"
+                  className="text-blue-400 hover:text-gray-50 transition-colors"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
         )}
       </div>
 

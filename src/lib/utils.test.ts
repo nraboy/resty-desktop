@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planMatchesFilter, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
+import { isPermissionWarning, mergeTags, withKeepTags, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planMatchesFilter, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
 
 describe("needsFullDiskAccess", () => {
   describe("~/Library paths", () => {
@@ -229,5 +229,30 @@ describe("planMatchesFilter", () => {
   it("matches everything when blank and nothing when unrelated", () => {
     expect(planMatchesFilter(plan, "Home NAS", "   ")).toBe(true);
     expect(planMatchesFilter(plan, "Home NAS", "offsite")).toBe(false);
+  });
+});
+
+describe("withKeepTags", () => {
+  it("leaves the policy alone when there are no keep tags", () => {
+    expect(withKeepTags(undefined, [], ["docs"])).toEqual({ value: undefined });
+    expect(withKeepTags({ keepLast: 1 }, [], [])).toEqual({ value: { keepLast: 1 } });
+  });
+
+  it("attaches keep tags to a policy with a count", () => {
+    expect(withKeepTags({ keepLast: 1 }, ["pinned"], ["docs"])).toEqual({
+      value: { keepLast: 1, keepTags: ["pinned"] },
+    });
+  });
+
+  it("rejects keep tags with no count, or matching a plan tag", () => {
+    expect(withKeepTags(undefined, ["pinned"], [])).toHaveProperty("error");
+    expect(withKeepTags({ keepLast: 1 }, ["docs"], ["docs"])).toHaveProperty("error");
+  });
+});
+
+describe("mergeTags", () => {
+  it("splits on commas, trims, and drops blanks and duplicates", () => {
+    expect(mergeTags(["a"], " b, a ,, c ")).toEqual(["a", "b", "c"]);
+    expect(mergeTags(["a"], "  ")).toEqual(["a"]);
   });
 });

@@ -471,6 +471,7 @@ export default function BackupPlansPage() {
                   if (r.keepWeekly != null) parts.push(`${r.keepWeekly}w`);
                   if (r.keepMonthly != null) parts.push(`${r.keepMonthly}mo`);
                   if (r.keepYearly != null) parts.push(`${r.keepYearly}y`);
+                  if (r.keepTags?.length) parts.push(`always keep ${r.keepTags.join(", ")}`);
                   return parts.length > 0 ? (
                     <p className="text-xs text-gray-500 mt-0.5 truncate">
                       Retention: {parts.join(" · ")}
@@ -603,6 +604,7 @@ export default function BackupPlansPage() {
                     {retentionPlan.retention.keepWeekly != null && <div>keep {retentionPlan.retention.keepWeekly} weekly</div>}
                     {retentionPlan.retention.keepMonthly != null && <div>keep {retentionPlan.retention.keepMonthly} monthly</div>}
                     {retentionPlan.retention.keepYearly != null && <div>keep {retentionPlan.retention.keepYearly} yearly</div>}
+                    {!!retentionPlan.retention.keepTags?.length && <div className="break-all">always keep tagged {retentionPlan.retention.keepTags.join(", ")}</div>}
                   </span>
                 </div>
               )}
@@ -793,6 +795,7 @@ export default function BackupPlansPage() {
                     {backupPlan.retention.keepWeekly != null && <div>keep {backupPlan.retention.keepWeekly} weekly</div>}
                     {backupPlan.retention.keepMonthly != null && <div>keep {backupPlan.retention.keepMonthly} monthly</div>}
                     {backupPlan.retention.keepYearly != null && <div>keep {backupPlan.retention.keepYearly} yearly</div>}
+                    {!!backupPlan.retention.keepTags?.length && <div className="break-all">always keep tagged {backupPlan.retention.keepTags.join(", ")}</div>}
                   </span>
                 </div>
               )}

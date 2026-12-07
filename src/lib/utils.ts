@@ -133,3 +133,30 @@ export function planMatchesFilter(
   return [plan.name, repoName, ...plan.tags, ...plan.paths, ...(plan.filesFrom ?? [])]
     .some((v) => v.toLowerCase().includes(f));
 }
+
+/**
+ * Attaches the editor's "always keep" tags to a parsed retention policy. They only exempt
+ * snapshots, so a count rule is required; and one of the plan's own tags is on every snapshot
+ * retention looks at, so listing it would silently keep everything.
+ */
+export function withKeepTags(
+  policy: RetentionPolicy | undefined,
+  keepTags: string[],
+  planTags: string[],
+): { value: RetentionPolicy | undefined } | { error: string } {
+  if (keepTags.length === 0) return { value: policy };
+  if (!policy) {
+    return { error: "Set at least one retention count to use \"Always keep\" tags, or remove them." };
+  }
+  const own = keepTags.find((t) => planTags.includes(t));
+  if (own !== undefined) {
+    return { error: `"${own}" is one of this plan's own tags, so keeping it would keep every snapshot. Use a different tag.` };
+  }
+  return { value: { ...policy, keepTags } };
+}
+
+/** Adds what's typed in a tag box to a tag list: comma-separated, trimmed, no duplicates. */
+export function mergeTags(tags: string[], input: string): string[] {
+  const added = input.split(",").map((t) => t.trim()).filter(Boolean);
+  return [...new Set([...tags, ...added])];
+}
