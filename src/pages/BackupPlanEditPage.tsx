@@ -15,7 +15,7 @@ import {
 import type { FullDiskAccessStatus } from "../lib/invoke";
 import type { BackupPlan, ExcludeFile, PlanWebhook, Repository, WebhookPreview, WebhookProvider } from "../lib/types";
 import { MAX_PACK_SIZE_MIB, MIN_PACK_SIZE_MIB } from "../lib/config";
-import { EMPTY_RETENTION_FIELDS, isWindows, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, uniqueCopyName } from "../lib/utils";
+import { EMPTY_RETENTION_FIELDS, isWindows, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "../lib/utils";
 import type { RetentionFields as RetentionFieldValues } from "../lib/utils";
 import ActionButton from "../components/ActionButton";
 import Button from "../components/Button";
@@ -222,8 +222,8 @@ export default function BackupPlanEditPage() {
             if (!repoStillExists) {
               setError("The repository linked to this plan no longer exists. Please select a new one.");
             }
-            setPaths(plan.paths);
-            setFilesFrom(plan.filesFrom ?? []);
+            setPaths(sortPaths(plan.paths));
+            setFilesFrom(sortPaths(plan.filesFrom ?? []));
             setExcludeFiles(plan.excludeFiles ?? []);
             // Sources are either/or in the editor: open on the list-file tab only when
             // that's all the plan has. A plan holding both (only possible via import) opens
@@ -273,14 +273,14 @@ export default function BackupPlanEditPage() {
     const selected = await open({ directory: true, multiple: true });
     if (!selected) return;
     const arr = Array.isArray(selected) ? selected : [selected];
-    setPaths((prev) => [...new Set([...prev, ...arr])]);
+    setPaths((prev) => sortPaths([...prev, ...arr]));
   }, []);
 
   const pickFile = useCallback(async () => {
     const selected = await open({ multiple: true });
     if (!selected) return;
     const arr = Array.isArray(selected) ? selected : [selected];
-    setPaths((prev) => [...new Set([...prev, ...arr])]);
+    setPaths((prev) => sortPaths([...prev, ...arr]));
   }, []);
 
   const removePath = useCallback((p: string) => setPaths((prev) => prev.filter((x) => x !== p)), []);
@@ -289,7 +289,7 @@ export default function BackupPlanEditPage() {
     const selected = await open({ multiple: true });
     if (!selected) return;
     const arr = Array.isArray(selected) ? selected : [selected];
-    setFilesFrom((prev) => [...new Set([...prev, ...arr])]);
+    setFilesFrom((prev) => sortPaths([...prev, ...arr]));
   }, []);
 
   const removeFilesFrom = useCallback(

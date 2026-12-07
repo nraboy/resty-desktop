@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, uniqueCopyName } from "./utils";
+import { isPermissionWarning, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
 
 describe("needsFullDiskAccess", () => {
   describe("~/Library paths", () => {
@@ -200,5 +200,19 @@ describe("uniqueCopyName", () => {
     expect(uniqueCopyName("Docs", ["Docs"])).toBe("Docs (copy)");
     expect(uniqueCopyName("Docs", ["Docs", "Docs (copy)"])).toBe("Docs (copy 2)");
     expect(uniqueCopyName("Docs", ["Docs (copy)", "Docs (copy 2)"])).toBe("Docs (copy 3)");
+  });
+});
+
+describe("sortPaths", () => {
+  it("sorts alphanumerically, ignoring case and comparing numbers by value", () => {
+    expect(sortPaths(["/mnt/disk10", "/mnt/Zeta", "/mnt/disk2", "/mnt/alpha"])).toEqual([
+      "/mnt/alpha", "/mnt/disk2", "/mnt/disk10", "/mnt/Zeta",
+    ]);
+  });
+
+  it("drops duplicates and leaves the input untouched", () => {
+    const input = ["/b", "/a", "/b"];
+    expect(sortPaths(input)).toEqual(["/a", "/b"]);
+    expect(input).toEqual(["/b", "/a", "/b"]);
   });
 });

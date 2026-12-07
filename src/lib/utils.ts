@@ -114,3 +114,9 @@ export function uniqueCopyName(base: string, existingNames: string[]): string {
   while (used.has(candidate)) candidate = `${base} (copy ${n++})`;
   return candidate;
 }
+
+/** Backup-plan sources in display order: de-duplicated and alphanumeric, with digit runs
+ *  compared as numbers ("disk2" before "disk10"). */
+export function sortPaths(paths: string[]): string[] {
+  return [...new Set(paths)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
