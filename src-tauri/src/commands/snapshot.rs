@@ -1050,7 +1050,7 @@ pub async fn execute_backup(
                 .no_console()
                 .augment_path()
                 .spawn()
-                .map_err(|e| format!("Failed to run restic: {e}"))?;
+                .map_err(|e| super::restic_spawn_error(&restic_path_inner, &e))?;
 
             let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
             // Read line by line (lossy UTF-8, so an odd byte can't discard the whole capture) while
@@ -1511,7 +1511,7 @@ pub async fn copy_snapshot(
             .no_console()
             .augment_path()
             .spawn()
-            .map_err(|e| format!("Failed to run restic: {e}"))?;
+            .map_err(|e| super::restic_spawn_error(&restic_path, &e))?;
 
         let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
         let stdout = child.stdout.take().ok_or("failed to capture restic stdout")?;
@@ -1753,7 +1753,7 @@ pub async fn mirror_repo(
                 .no_console()
                 .augment_path()
                 .spawn()
-                .map_err(|e| format!("Failed to run restic: {e}"))?;
+                .map_err(|e| super::restic_spawn_error(&restic_path_inner, &e))?;
 
             let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
             let stdout = child.stdout.take().ok_or("failed to capture restic stdout")?;

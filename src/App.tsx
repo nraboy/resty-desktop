@@ -22,7 +22,7 @@ import SearchPage from "./pages/SearchPage";
 import RepoSearchPage from "./pages/RepoSearchPage";
 import AuthPage from "./pages/AuthPage";
 import { isAppSetup, setupMasterPassword, unlockApp, lockApp, tryAutoUnlock, autoUnlockNeedsPromptWarning, setMenuAuthState, activateTray, deactivateTray, showMainWindow, getTrayEnabled, getResticVersion, filePortalMissing } from "./lib/invoke";
-import { MIN_RESTIC_MAJOR, MIN_RESTIC_MINOR } from "./lib/config";
+import { MIN_RESTIC_MAJOR, MIN_RESTIC_MINOR, RESTIC_PATH_SAVED_EVENT } from "./lib/config";
 import type { TaskEvent } from "./lib/types";
 
 // Reason codes returned by try_auto_unlock, mapped to display copy here — the Rust side only
@@ -94,12 +94,37 @@ function MenuEventHandler() {
   return null;
 }
 
+// Not dismissible: nothing works without restic, and it clears itself once restic runs.
+function ResticErrorBanner({ message }: { message: string }) {
+  const navigate = useNavigate();
+  return (
+    <div role="alert" className="flex items-center justify-between gap-3 px-4 py-2.5 bg-red-900/50 border-b border-red-700 text-red-300 text-sm flex-shrink-0">
+      <span className="min-w-0 break-words">{message}</span>
+      <Button variant="secondary" onClick={() => navigate("/settings")} className="flex-shrink-0">
+        Open Settings
+      </Button>
+    </div>
+  );
+}
+
 type AuthState = "loading" | "setup" | "locked" | "unlocked" | "updateNotice";
 
 export default function App() {
   const [authState, setAuthState] = useState<AuthState>("loading");
   const [menuResetTriggered, setMenuResetTriggered] = useState(false);
   const [showVersionWarning, setShowVersionWarning] = useState(false);
+  // Why `restic version` failed (usually: not installed); empty while restic works.
+  const [resticError, setResticError] = useState("");
+  const checkRestic = useCallback(() => {
+    getResticVersion().then((v) => {
+      setResticError("");
+      const m = v.match(/restic (\d+)\.(\d+)/);
+      if (m) {
+        const [major, minor] = [parseInt(m[1]), parseInt(m[2])];
+        if (major === MIN_RESTIC_MAJOR && minor < MIN_RESTIC_MINOR) setShowVersionWarning(true);
+      }
+    }).catch((e) => setResticError(String(e)));
+  }, []);
   const [showPortalWarning, setShowPortalWarning] = useState(false);
   const [autoUnlockReason, setAutoUnlockReason] = useState("");
   // Guards the startup effect below against React StrictMode's deliberate double-invoke of
@@ -196,16 +221,22 @@ export default function App() {
     }
 
     if (authState === "unlocked") {
-      getResticVersion().then((v) => {
-        const m = v.match(/restic (\d+)\.(\d+)/);
-        if (m) {
-          const [major, minor] = [parseInt(m[1]), parseInt(m[2])];
-          if (major === MIN_RESTIC_MAJOR && minor < MIN_RESTIC_MINOR) setShowVersionWarning(true);
-        }
-      }).catch(() => {});
+      checkRestic();
       filePortalMissing().then(setShowPortalWarning).catch(() => {});
     }
-  }, [authState]);
+  }, [authState, checkRestic]);
+
+  // While restic is unavailable, re-check when the window regains focus (the user may have just
+  // installed it) and when Settings saves a new binary path, so the banner clears itself.
+  useEffect(() => {
+    if (authState !== "unlocked") return;
+    window.addEventListener(RESTIC_PATH_SAVED_EVENT, checkRestic);
+    if (resticError) window.addEventListener("focus", checkRestic);
+    return () => {
+      window.removeEventListener(RESTIC_PATH_SAVED_EVENT, checkRestic);
+      window.removeEventListener("focus", checkRestic);
+    };
+  }, [authState, resticError, checkRestic]);
 
   useEffect(() => {
     if (authState !== "locked") return;
@@ -298,6 +329,7 @@ export default function App() {
             <div className="flex h-screen w-screen overflow-hidden bg-gray-950">
               <Sidebar onLock={handleLock} activityOpen={activityOpen} onToggleActivity={toggleActivity} />
               <div className="flex-1 flex flex-col overflow-hidden">
+                {resticError && <ResticErrorBanner message={resticError} />}
                 {showVersionWarning && (
                   <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-amber-900/50 border-b border-amber-700 text-amber-300 text-sm flex-shrink-0">
                     <span>

@@ -380,7 +380,7 @@ pub fn run_restic_with_path(
 ) -> Result<String, String> {
     let output = one_shot_command(repo, args, restic_path)
         .output()
-        .map_err(|e| format!("Failed to run restic: {e}"))?;
+        .map_err(|e| super::restic_spawn_error(restic_path, &e))?;
     if output.status.success() {
         String::from_utf8(output.stdout).map_err(|e| format!("restic output contained invalid UTF-8: {e}"))
     } else {
@@ -430,7 +430,7 @@ fn run_restic_with_timeout(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Failed to run restic: {e}"))?;
+        .map_err(|e| super::restic_spawn_error(restic_path, &e))?;
     let mut stdout = child.stdout.take().ok_or("failed to capture restic stdout")?;
     let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
     // The readers report over channels rather than being joined: `kill()` only reaches the
@@ -929,7 +929,7 @@ pub async fn check_repo(
             .no_console()
             .augment_path()
             .output()
-            .map_err(|e| format!("Failed to run restic: {e}"))?;
+            .map_err(|e| super::restic_spawn_error(&restic_path, &e))?;
         Ok::<_, String>((output, started.elapsed().as_secs_f64()))
     })
     .await
@@ -1029,7 +1029,7 @@ pub fn get_restic_version(db: State<'_, AppDb>) -> Result<String, String> {
         .no_console()
         .augment_path()
         .output()
-        .map_err(|_| format!("restic not found at '{restic_path}'"))?;
+        .map_err(|e| super::restic_spawn_error(&restic_path, &e))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
@@ -1070,7 +1070,7 @@ async fn run_one_prune_attempt(
         .no_console()
         .augment_path()
         .spawn()
-        .map_err(|e| format!("Failed to run restic: {e}"))?;
+        .map_err(|e| super::restic_spawn_error(restic_path, &e))?;
 
     let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
     let stderr_thread = std::thread::spawn(move || {

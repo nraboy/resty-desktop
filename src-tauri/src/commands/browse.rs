@@ -343,7 +343,7 @@ pub async fn restore_snapshot(
             .no_console()
             .augment_path()
             .spawn()
-            .map_err(|e| format!("Failed to run restic: {e}"))?;
+            .map_err(|e| super::restic_spawn_error(&restic_path, &e))?;
 
         let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
         let stderr_thread = std::thread::spawn(move || {

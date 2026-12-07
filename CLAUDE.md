@@ -37,7 +37,7 @@ docs/backend.md (`src-tauri/`).
 
 ```
 src/
-  App.tsx               # Router + layout shell; auth state machine (loading/setup/locked/unlocked/updateNotice), tries auto-unlock before rendering the password screen — see docs/data.md
+  App.tsx               # Router + layout shell; auth state machine (loading/setup/locked/unlocked/updateNotice), tries auto-unlock before rendering the password screen — see docs/data.md; red banner while restic can't run — see docs/restic.md
   main.tsx              # React entry; suppresses context menu globally
   index.css             # Tailwind directives + global styles
   components/
@@ -66,7 +66,7 @@ src/
     invoke.ts             # Typed wrappers over tauri invoke()
     activity.tsx          # ActivityProvider: indexing, scheduler backups, stats, mirrors via the task event bus — see docs/concurrency.md
     format.ts             # formatBytes, formatSize, formatDate, formatDuration, dbSizeHint (Settings DB-size hint), etc.
-    config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning
+    config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning; RESTIC_PATH_SAVED_EVENT
     utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths)
     theme.tsx             # ThemeProvider + useTheme(); persists to localStorage
     cron.ts               # parseCronToSimple/buildCronExpr — pure cron helpers, unit-tested
@@ -96,7 +96,7 @@ src-tauri/
     cache_warmer.rs       # Background sweep: snapshot refresh + auto-indexing + the ~5-minute orphan-cleanup tick — see docs/concurrency.md
     scheduler.rs          # Background tick runs due schedules via execute_backup — see docs/concurrency.md and docs/decisions.md
     commands/
-      mod.rs                # get_restic_path(); NoConsole trait for Finder-launched PATH
+      mod.rs                # get_restic_path(); restic_spawn_error (unit-tested); NoConsole trait for Finder-launched PATH
       auth.rs               # Setup/unlock/lock master password; auto-unlock — see docs/data.md
       crypto.rs             # Argon2id key derivation, AES-GCM encrypt/decrypt
       keychain.rs           # Auto-unlock's OS credential-manager access — see docs/data.md
@@ -153,7 +153,7 @@ Retain always: restic's binary path is user-configurable (defaults to `restic` o
 command sets `RESTIC_REPOSITORY`/`RESTIC_PASSWORD` as **env vars, never process args** (a repo with an
 empty stored password gets `--insecure-no-password` instead and no `RESTIC_PASSWORD`); every
 restic `Command` must set `.stdin(Stdio::null())` (Windows Scoop-shim spawn failures otherwise)
-alongside `.no_console()`; an `async fn` `#[tauri::command]` must **never** call
+alongside `.no_console()`; a failed spawn is mapped through `restic_spawn_error` (`commands/mod.rs`), never a raw OS error; an `async fn` `#[tauri::command]` must **never** call
 `std::process::Command` inline — always `spawn_blocking` (streaming) or `run_restic_blocking`
 (one-shot) — or it blocks a shared tokio worker and starves every other async command plus the
 `AppDb` lock. A write op or backup that fails on restic's "already locked" runs plain `restic unlock` **once**
@@ -560,7 +560,7 @@ git push origin v0.0.X
 ## Testing
 
 - Frontend tests use **Vitest**; test files live alongside source as `src/lib/*.test.ts`.
-- Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `cache_warmer.rs`, and `commands/{auth,backends,backup_plan,browse,cache,crypto,keychain,notify,repo,repo_locks,rest_probe,schedule,snapshot,transfer,webhook}.rs`.
+- Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,repo,repo_locks,rest_probe,schedule,snapshot,transfer,webhook}.rs`.
 - Layout tests live in `tests/layout/` (`run.mjs` + `mock.js` + `pages.html`/`modals.html`): the real production
   build in headless Chrome with the Tauri IPC mocked and long-name data, failing on horizontal scroll, clipped
   controls, wrapped short text or a modal escaping its dialog — see docs/frontend.md ("Layout tests"). Needs a

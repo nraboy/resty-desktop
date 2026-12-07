@@ -10,6 +10,7 @@ import { useActivity } from "../lib/activity";
 import { EMPTY_RETENTION_FIELDS, parseRetention, retentionToFields } from "../lib/utils";
 import type { RetentionFields as RetentionFieldValues } from "../lib/utils";
 import type { Theme } from "../lib/theme";
+import { RESTIC_PATH_SAVED_EVENT } from "../lib/config";
 import Button from "../components/Button";
 import Input from "../components/Input";
 import Modal from "../components/Modal";
@@ -189,6 +190,7 @@ export default function SettingsPage() {
     setSaved(false);
     try {
       await setResticPath(resticPath);
+      window.dispatchEvent(new Event(RESTIC_PATH_SAVED_EVENT));
       await saveCompression(compression);
       await setRestorePath(restorePath);
       setSaved(true);
@@ -990,6 +992,10 @@ export default function SettingsPage() {
           Restic must be installed separately. Visit{" "}
           <span className="font-mono text-blue-400">restic.net</span> or install via your package
           manager:
+        </p>
+        <p className="mt-2 text-xs text-gray-500 leading-relaxed">
+          If it's installed but still not found, restart Resty Desktop or enter its full path under
+          Restic Binary Path.
         </p>
         <div className="mt-3 space-y-2">
           {[
