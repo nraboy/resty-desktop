@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, Component, type ReactNode, type ErrorInfo } from "react";
-import { BrowserRouter, Routes, Route, useNavigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, useNavigate, useLocation } from "react-router-dom";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
 import { ThemeProvider } from "./lib/theme";
 import { listen } from "@tauri-apps/api/event";
@@ -105,6 +105,13 @@ function ResticErrorBanner({ message }: { message: string }) {
       </Button>
     </div>
   );
+}
+
+// The router keeps one editor instance across /backup-plans/* addresses, and its form state would
+// carry over (e.g. Edit or Duplicate, then File → New Backup Plan). Keying by address resets it.
+function BackupPlanEditRoute() {
+  const { pathname, search } = useLocation();
+  return <BackupPlanEditPage key={pathname + search} />;
 }
 
 type AuthState = "loading" | "setup" | "locked" | "unlocked" | "updateNotice";
@@ -368,7 +375,7 @@ export default function App() {
                       <Route path="/snapshots/:repoId/:snapshotId/search" element={<SearchPage />} />
                       <Route path="/snapshots/:repoId/diff/:snapshotA/:snapshotB" element={<DiffPage />} />
                       <Route path="/backup-plans" element={<BackupPlansPage />} />
-                      <Route path="/backup-plans/:planId" element={<BackupPlanEditPage />} />
+                      <Route path="/backup-plans/:planId" element={<BackupPlanEditRoute />} />
                       <Route path="/schedules" element={<SchedulesPage />} />
                       <Route path="/schedules/:scheduleId" element={<ScheduleEditPage />} />
                       <Route path="/logs" element={<LogsPage />} />

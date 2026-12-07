@@ -20,8 +20,8 @@
 //! old "no such blob" answer of a server that allows deletes. Any other answer is reported
 //! as undetermined rather than guessed at.
 //!
-//! The request goes out over `ureq` + rustls with the platform's root certificates
-//! (`native-certs`), matching restic, which also trusts the OS store. A repo flagged
+//! The request goes out over `ureq` + rustls, trusting the OS store as restic does (plus the
+//! built-in roots, see `commands/tls.rs`). A repo flagged
 //! `insecure_tls` is probed with certificate verification off, matching its restic calls.
 
 use std::sync::Arc;
@@ -222,11 +222,10 @@ pub(crate) fn probe(
         .timeout(Duration::from_secs(20))
         // A redirect would turn the DELETE into something else entirely.
         .redirects(0);
-    if insecure_tls {
-        match insecure_tls_config() {
-            Ok(cfg) => builder = builder.tls_config(cfg),
-            Err(e) => return AppendOnlyProbe::undetermined(format!("Couldn't set up TLS: {e}")),
-        }
+    let tls = if insecure_tls { insecure_tls_config() } else { Ok(super::tls::client_config()) };
+    match tls {
+        Ok(cfg) => builder = builder.tls_config(cfg),
+        Err(e) => return AppendOnlyProbe::undetermined(format!("Couldn't set up TLS: {e}")),
     }
     let mut req = builder.build().delete(&target.url);
     if let Some(auth) = &target.authorization {

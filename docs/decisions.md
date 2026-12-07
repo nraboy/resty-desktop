@@ -75,8 +75,11 @@ as-is. Don't re-flag or "fix" them without understanding why first:
     running and failing: the scheduler, manual modal and Activity panel already key off that flag, and a
     plan with retention on an append-only repo would otherwise log a retention failure after every
     backup. `AppendOnly` outranks `MissingSource` because it is permanent while a missing source is not.
-  - Direct HTTP via `ureq` + `native-certs` (not shelling out to `curl`): no extra binary, no password on
-    a command line, and the OS trust store matches restic's. Its TLS is webpki-strict, so some
+  - Direct HTTP via `ureq` (not shelling out to `curl`): no extra binary, no password on a command
+    line, and the OS trust store is trusted as restic does. Webhooks and the probe share
+    `commands/tls.rs`, which trusts the built-in Mozilla roots **and** the OS store. Don't enable
+    ureq's `native-certs` feature: it is crate-wide and *replaces* the built-in roots, which would
+    have silently broken webhooks where the OS store is sparse (Windows). Its TLS is webpki-strict, so some
     hand-made self-signed certs trusted by Go are rejected — detection then reports undetermined.
 - **Restic exit 3 = completed with warnings; retention skips only on a missing source path
   (issue #36).** Restic exits 3 after *saving* the snapshot when some source data was unreadable;

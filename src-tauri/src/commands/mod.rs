@@ -12,6 +12,7 @@ pub mod repo_locks;
 pub mod rest_probe;
 pub mod schedule;
 pub mod snapshot;
+pub mod tls;
 pub mod transfer;
 pub mod webhook;
 

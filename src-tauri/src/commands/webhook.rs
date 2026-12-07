@@ -325,6 +325,7 @@ pub fn fire_webhooks(db: &AppDb, plan_id: Option<&str>, ev: WebhookEvent<'_>) {
     #[allow(clippy::let_underscore_future)]
     let _ = tauri::async_runtime::spawn_blocking(move || {
         let agent = ureq::AgentBuilder::new()
+            .tls_config(super::tls::client_config())
             .timeout_connect(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
             .build();
@@ -384,6 +385,7 @@ pub async fn test_webhook(
     );
     tauri::async_runtime::spawn_blocking(move || {
         let agent = ureq::AgentBuilder::new()
+            .tls_config(super::tls::client_config())
             .timeout_connect(Duration::from_secs(5))
             .timeout(Duration::from_secs(10))
             .build();

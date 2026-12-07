@@ -3551,6 +3551,7 @@ dependencies = [
  "rand 0.8.6",
  "rusqlite",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tauri",
@@ -3565,6 +3566,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "webpki-roots 0.26.11",
  "zbus",
  "zeroize",
 ]
@@ -5146,7 +5148,6 @@ dependencies = [
  "log",
  "once_cell",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "url",
  "webpki-roots 0.26.11",
