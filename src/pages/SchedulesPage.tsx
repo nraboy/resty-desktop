@@ -10,6 +10,8 @@ import Modal from "../components/Modal";
 import EmptyState from "../components/EmptyState";
 import TruncatedText from "../components/TruncatedText";
 import { TrashIcon, PencilIcon, WarningIcon } from "../components/icons";
+import { CLICKABLE_CARD_HOVER } from "../lib/styles";
+import { isSelectingText } from "../lib/utils";
 
 export default function SchedulesPage() {
   const navigate = useNavigate();
@@ -244,21 +246,24 @@ export default function SchedulesPage() {
           {schedules.map((sched) => (
             <div
               key={sched.id}
-              className={`bg-gray-900 border border-gray-800 rounded-xl px-5 py-4 flex items-center gap-4 ${selectMode && selectedIds.has(sched.id) ? "ring-1 ring-blue-500/50" : ""}`}
+              className={`bg-gray-900 border border-gray-800 rounded-xl px-5 py-4 flex items-center gap-4 ${CLICKABLE_CARD_HOVER} ${selectMode && selectedIds.has(sched.id) ? "ring-1 ring-blue-500/50" : ""}`}
+              onClick={(e) => {
+                if (isSelectingText(e.currentTarget)) return;
+                if (selectMode) toggleSelectOne(sched.id);
+                else navigate(`/schedules/${sched.id}`);
+              }}
             >
               {selectMode && (
                 <input
                   type="checkbox"
                   checked={selectedIds.has(sched.id)}
                   onChange={() => toggleSelectOne(sched.id)}
+                  onClick={(e) => e.stopPropagation()}
                   className="rounded bg-gray-700 border-gray-600 flex-shrink-0"
                 />
               )}
-              <div
-                className="group flex-1 min-w-0"
-                onClick={() => selectMode ? toggleSelectOne(sched.id) : navigate(`/schedules/${sched.id}`)}
-              >
-                <TruncatedText as="p" text={sched.name} className="text-sm font-medium text-gray-100 group-hover:text-blue-400 transition-colors truncate" />
+              <div className="flex-1 min-w-0">
+                <TruncatedText as="p" text={sched.name} className="text-sm font-medium text-gray-100 truncate" />
                 <p className="text-xs text-gray-500 mt-0.5">
                   {sched.cronExpr}
                   {" · "}
@@ -280,7 +285,7 @@ export default function SchedulesPage() {
               </div>
 
               {!selectMode && (
-                <div className="flex items-center gap-2 flex-shrink-0">
+                <div className="flex items-center gap-2 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                   <ActionButton
                     label="Delete"
                     title="Delete schedule"

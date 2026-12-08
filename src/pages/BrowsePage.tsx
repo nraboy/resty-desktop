@@ -15,6 +15,7 @@ import TruncatedText from "../components/TruncatedText";
 import Spinner from "../components/Spinner";
 import { SearchIcon, RestoreIcon } from "../components/icons";
 import { APPEND_ONLY_TITLE } from "../lib/backends";
+import { isSelectingText } from "../lib/utils";
 
 const FileIcon = ({ type }: { type: string }) => {
   if (type === "dir") {
@@ -417,10 +418,16 @@ export default function BrowsePage() {
                 <tr
                   key={entry.path}
                   className={`hover:bg-gray-900/50 transition-colors ${selectionMode && selectedPaths.has(entry.path) ? "bg-blue-900/10" : ""}`}
+                  onClick={(e) => {
+                    if (isSelectingText(e.currentTarget)) return;
+                    if (selectionMode) toggleSelected(entry.path);
+                    // detail > 1: the second half of a double-click.
+                    else if (entry.type === "dir" && e.detail <= 1) enterDir(entry);
+                  }}
                   onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, entry }); }}
                 >
                   {selectionMode && (
-                    <td className="pl-4 py-2.5 w-10">
+                    <td className="pl-4 py-2.5 w-10" onClick={(e) => e.stopPropagation()}>
                       <input
                         type="checkbox"
                         checked={selectedPaths.has(entry.path)}
@@ -434,7 +441,7 @@ export default function BrowsePage() {
                       <FileIcon type={entry.type} />
                       {entry.type === "dir" ? (
                         <button
-                          onClick={() => enterDir(entry)}
+                          onClick={(e) => { e.stopPropagation(); enterDir(entry); }}
                           className="text-gray-200 hover:text-gray-50 transition-colors text-left min-w-0 overflow-hidden"
                         >
                           <TruncatedText as="span" text={entry.name} className="block truncate" />
@@ -450,7 +457,7 @@ export default function BrowsePage() {
                   <td className="px-4 py-2.5 text-gray-500 text-xs min-w-[8rem] whitespace-nowrap">
                     {entry.mtime ? formatDateOnly(entry.mtime) : "—"}
                   </td>
-                  <td className="px-4 py-2.5 text-right">
+                  <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
                     <ActionButton
                       label="Restore"
                       tone="green"

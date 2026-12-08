@@ -5,7 +5,7 @@ import type { FullDiskAccessStatus } from "../lib/invoke";
 import { CANCELLED_BACKUP_ERROR } from "../lib/types";
 import type { BackupHistoryEntry, BackupWarning } from "../lib/types";
 import { formatBytes, formatDate, formatDuration } from "../lib/format";
-import { isPermissionWarning } from "../lib/utils";
+import { isPermissionWarning, isSelectingText } from "../lib/utils";
 import Button from "../components/Button";
 import EmptyState from "../components/EmptyState";
 import TruncatedText from "../components/TruncatedText";
@@ -112,7 +112,7 @@ export default function LogsPage() {
                     <Fragment key={entry.id}>
                       <tr
                         className={`transition-colors ${expandable ? "hover:bg-gray-900/50" : ""}`}
-                        onClick={() => expandable && toggleExpanded(entry)}
+                        onClick={(e) => { if (expandable && !isSelectingText(e.currentTarget)) toggleExpanded(entry); }}
                       >
                         <td className="px-4 py-3">
                           {cancelled ? (

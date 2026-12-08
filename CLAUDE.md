@@ -45,7 +45,7 @@ src/
     AppendOnlyField.tsx   # "Append-only server" checkbox + info tooltip, for `rest:http(s)` paths only — see docs/frontend.md
     BackupWarningsList.tsx # Shared detail view for a backup that completed with warnings (restic exit 3): missing sources first, unreadable files, retention-skipped note, macOS FDA hint — see docs/frontend.md
     Button.tsx            # primary/secondary/danger/ghost variants
-    ContextMenu.tsx       # Portal-rendered right-click menu; auto-nudges onto screen
+    ContextMenu.tsx       # Portal-rendered right-click menu; auto-nudges onto screen; the click that dismisses it does nothing else — see docs/frontend.md
     EmptyState.tsx        # Empty list placeholder
     icons.tsx             # Canonical glyph icons — single source for every icon used in more than one place; same meaning = same drawing
     ImportExportCard.tsx  # Settings card: export/import bundle + Backrest config.json — see docs/data.md
@@ -67,8 +67,9 @@ src/
     activity.tsx          # ActivityProvider: indexing, the backup queue, stats, mirrors via backend events — see docs/concurrency.md
     format.ts             # formatBytes, formatSize, formatDate, formatDuration, dbSizeHint (Settings DB-size hint), etc.
     config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning; RESTIC_PATH_SAVED_EVENT
-    utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths)
+    utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths); isSelectingText — every clickable row/card ignores the click that ends a drag-to-select
     theme.tsx             # ThemeProvider + useTheme(); persists to localStorage
+    styles.ts             # CLICKABLE_CARD_HOVER — the shared hover cue for clickable list cards — see docs/frontend.md
     cron.ts               # parseCronToSimple/buildCronExpr — pure cron helpers, unit-tested
     difftree.ts           # computeChildren/toSegments — pure tree-building for DiffPage, unit-tested
     breakpoints.test.ts   # Pins Sidebar's `useIsCompact` 1280 query to Tailwind's stock `xl` (and fails if tailwind.config.js overrides it)

@@ -7,7 +7,7 @@ import type { BackupPlan, PlanLastRun, Repository } from "../lib/types";
 import { CANCELLED_BACKUP_ERROR } from "../lib/types";
 import { formatDuration, formatPlanSources, formatRelative, formatTimestamp } from "../lib/format";
 import { findPlanRun, useActivity } from "../lib/activity";
-import { isPermissionWarning, isWindows, needsFullDiskAccess, planMatchesFilter, planReadPaths } from "../lib/utils";
+import { isPermissionWarning, isWindows, needsFullDiskAccess, planMatchesFilter, planReadPaths, isSelectingText } from "../lib/utils";
 import { APPEND_ONLY_TITLE } from "../lib/backends";
 import Button from "../components/Button";
 import ActionButton from "../components/ActionButton";
@@ -19,6 +19,7 @@ import ContextMenu, { type ContextMenuItemDef } from "../components/ContextMenu"
 import Spinner from "../components/Spinner";
 import BackupWarningsList from "../components/BackupWarningsList";
 import { TrashIcon, PencilIcon, WarningIcon } from "../components/icons";
+import { CLICKABLE_CARD_HOVER } from "../lib/styles";
 
 export default function BackupPlansPage() {
   const navigate = useNavigate();
@@ -406,7 +407,12 @@ export default function BackupPlansPage() {
           {filtered.map((plan) => (
             <div
               key={plan.id}
-              className={`bg-gray-900 border border-gray-800 rounded-xl px-5 py-4 flex items-center gap-4 ${selectMode && selectedIds.has(plan.id) ? "ring-1 ring-blue-500/50" : ""}`}
+              className={`bg-gray-900 border border-gray-800 rounded-xl px-5 py-4 flex items-center gap-4 ${CLICKABLE_CARD_HOVER} ${selectMode && selectedIds.has(plan.id) ? "ring-1 ring-blue-500/50" : ""}`}
+              onClick={(e) => {
+                if (isSelectingText(e.currentTarget)) return;
+                if (selectMode) toggleSelectOne(plan.id);
+                else navigate(`/backup-plans/${plan.id}`);
+              }}
               onContextMenu={(e) => {
                 if (selectMode) return;
                 e.preventDefault();
@@ -419,15 +425,13 @@ export default function BackupPlansPage() {
                   type="checkbox"
                   checked={selectedIds.has(plan.id)}
                   onChange={() => toggleSelectOne(plan.id)}
+                  onClick={(e) => e.stopPropagation()}
                   className="rounded bg-gray-700 border-gray-600 flex-shrink-0"
                 />
               )}
-              <div
-                className="group flex-1 min-w-0"
-                onClick={() => selectMode ? toggleSelectOne(plan.id) : navigate(`/backup-plans/${plan.id}`)}
-              >
+              <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <TruncatedText as="p" text={plan.name} className="text-sm font-medium text-gray-100 group-hover:text-blue-400 transition-colors truncate" />
+                  <TruncatedText as="p" text={plan.name} className="text-sm font-medium text-gray-100 truncate" />
                   {findPlanRun(backupQueue, plan.id) && (
                     <span className="text-[10px] uppercase tracking-wide font-medium px-1.5 py-0.5 rounded bg-blue-900/40 border border-blue-700/50 text-blue-300 flex-shrink-0 whitespace-nowrap">
                       {backupQueue.running?.planId === plan.id ? "Running" : "Queued"}
@@ -486,7 +490,7 @@ export default function BackupPlansPage() {
                 })()}
               </div>
               {!selectMode && (
-              <div className="flex items-center gap-2 flex-shrink-0">
+              <div className="flex items-center gap-2 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                 <ActionButton
                   label="Edit"
                   title="Edit plan"

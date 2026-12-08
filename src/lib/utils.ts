@@ -160,3 +160,13 @@ export function mergeTags(tags: string[], input: string): string[] {
   const added = input.split(",").map((t) => t.trim()).filter(Boolean);
   return [...new Set([...tags, ...added])];
 }
+
+/**
+ * True when text inside `container` is highlighted, i.e. the click being handled ended a
+ * drag-to-select. Clickable rows and cards ignore such a click. A selection elsewhere on the
+ * page doesn't count.
+ */
+export function isSelectingText(container: Node): boolean {
+  const selection = window.getSelection();
+  return !!selection && !selection.isCollapsed && container.contains(selection.anchorNode);
+}

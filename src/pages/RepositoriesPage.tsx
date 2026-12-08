@@ -48,7 +48,7 @@ import {
   supportsInsecureTls,
 } from "../lib/backends";
 import { formatRelative, formatRepoSize, formatTimestamp } from "../lib/format";
-import { uniqueCopyName } from "../lib/utils";
+import { uniqueCopyName, isSelectingText } from "../lib/utils";
 import Button from "../components/Button";
 import ActionButton from "../components/ActionButton";
 import Input from "../components/Input";
@@ -62,6 +62,7 @@ import AppendOnlyField from "../components/AppendOnlyField";
 import RestServerLogin from "../components/RestServerLogin";
 import TruncatedText from "../components/TruncatedText";
 import { TrashIcon, PencilIcon, CheckCircleIcon, XCircleIcon, ChevronDownIcon, SearchIcon } from "../components/icons";
+import { CLICKABLE_CARD_HOVER } from "../lib/styles";
 
 type ModalMode = "add" | "init" | null;
 
@@ -1029,8 +1030,8 @@ export default function RepositoriesPage() {
           {repos.map((repo) => (
             <div
               key={repo.id}
-              className="flex items-center justify-between p-4 rounded-xl border bg-gray-900 border-gray-800 hover:border-gray-700 transition-colors gap-4"
-              onClick={() => navigate(`/snapshots/${repo.id}`)}
+              className={`flex items-center justify-between p-4 rounded-xl border bg-gray-900 border-gray-800 gap-4 ${CLICKABLE_CARD_HOVER}`}
+              onClick={(e) => { if (!isSelectingText(e.currentTarget)) navigate(`/snapshots/${repo.id}`); }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1145,7 +1146,7 @@ export default function RepositoriesPage() {
                     }
                   />
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                   <ActionButton
                     label="Search"
                     title="Search Files…"

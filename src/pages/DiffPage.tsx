@@ -11,6 +11,7 @@ import ContextMenu from "../components/ContextMenu";
 import Modal from "../components/Modal";
 import Input from "../components/Input";
 import Spinner from "../components/Spinner";
+import { isSelectingText } from "../lib/utils";
 
 const CHANGE_STYLES: Record<DiffChange, { color: string; icon: string; label: string }> = {
   added:    { color: "text-green-400", icon: "+", label: "added"    },
@@ -204,6 +205,8 @@ export default function DiffPage() {
                           <tr
                             key={node.fullPath}
                             className="hover:bg-gray-900/50 transition-colors"
+                            // detail > 1: the second half of a double-click would descend two levels.
+                            onClick={(e) => { if (node.isDir && e.detail <= 1 && !isSelectingText(e.currentTarget)) setCurrentPath(node.fullPath); }}
                             onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, node }); }}
                           >
                             <td className="px-4 py-2.5 max-w-0 w-full">
@@ -211,7 +214,7 @@ export default function DiffPage() {
                                 {node.isDir ? <DirIcon /> : <FileIcon />}
                                 {node.isDir ? (
                                   <button
-                                    onClick={() => setCurrentPath(node.fullPath)}
+                                    onClick={(e) => { e.stopPropagation(); setCurrentPath(node.fullPath); }}
                                     className="text-gray-200 hover:text-gray-50 transition-colors text-left min-w-0 overflow-hidden"
                                   >
                                     <TruncatedText as="span" text={node.name} className="block truncate" />

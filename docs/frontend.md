@@ -18,7 +18,14 @@ React entry; suppresses context menu globally
 Tailwind directives + global styles. Buttons use the default arrow cursor (a base-layer rule
 overrides Tailwind preflight's `cursor: pointer`), matching native desktop apps — the hand is for
 real links only, so don't add `cursor-pointer`. Where a clickable non-button surface has no other
-cue, give it a hover style instead (e.g. the plan/schedule name's `group-hover:text-blue-400`).
+cue, give it a hover style instead. The Repositories, Backup Plans and Schedules cards share one
+(`CLICKABLE_CARD_HOVER`, `lib/styles.ts`: brighter border plus background tint); the whole card
+is the click target except its action-button group, so a near miss there does nothing. A hovered
+`ActionButton` inside such a card takes the page background plus an outline, since its usual
+`gray-800` hover disappears into the card tint. Table rows
+use `hover:bg-gray-900/50`.
+Every clickable row and card (Logs' expandable rows included) ignores the click that ends a
+drag-to-select (`isSelectingText`, `lib/utils.ts`); a new one should too.
 Meaningful cursors (`cursor-help`, `cursor-not-allowed`) are unaffected. Issue #35.
 
 
@@ -105,7 +112,7 @@ primary/secondary/danger/ghost variants
 
 ### `ContextMenu.tsx`
 
-Portal-rendered right-click menu; auto-nudges onto screen; closes on Escape/click-outside
+Portal-rendered right-click menu; auto-nudges onto screen; closes on Escape/click-outside. The dismissing left-click does nothing else (`swallowNextClick`), as with a native menu, so it never opens the row or presses the control underneath; a right-click elsewhere is let through and opens that row's menu directly
 
 ### `EmptyState.tsx`
 
@@ -282,7 +289,7 @@ Add/open/duplicate/delete repos (Duplicate, a context-menu item, opens the add m
 
 **Filter × multi-select**: selection survives filter changes, so the selection banner and the multi-delete/copy confirmations say how many selected snapshots the filter hides. A filter that matches nothing shows "No matching snapshots", not the first-backup empty state.
 
-Snapshot table; stale-while-revalidate cache; inline tag editor; the Paths column's count
+Snapshot table; clicking a row opens BrowsePage (toggles selection in multi-select mode), except in the tags and actions cells, which opt out as whole cells so a near miss does nothing (#65); stale-while-revalidate cache; inline tag editor; the Paths column's count
 cell is a `Tooltip` trigger (`cursor-help` + dotted underline) showing the first 5 full paths
 monospaced, then "+N more" via `capList` — see components/Tooltip.tsx; a `Size` column
 (`hidden wide:table-cell`, right-aligned) revealed only at the `wide` breakpoint, same "nice to
@@ -295,7 +302,7 @@ sparse files) from the context menu's "Snapshot Stats" modal, which runs a live 
 
 ### `BrowsePage.tsx`
 
-File tree inside a snapshot; per-entry and multi-select restore; breadcrumb nav; restore modal with strip_leading_path option; inline tag management (add/remove disabled, with a tooltip, when repo.readOnly — restore itself stays enabled since it writes to the local filesystem, not the repo); a "Read-only" pill badge next to the repo name when repo.readOnly; "Search" button navigates to SearchPage, passing returnPath+returnStack so back navigation can restore the current directory depth; accepts initialPath+initialPathStack from SearchPage so "open in browser" lands at the right directory; fromSearch flag in location state changes back-button destination (navigate(-1) restores search state from history entry written by window.history.replaceState)
+File tree inside a snapshot; clicking a folder row opens it, file rows do nothing, and in selection mode a row click toggles its checkbox (the folder name still opens the folder) (#65); per-entry and multi-select restore; breadcrumb nav; restore modal with strip_leading_path option; inline tag management (add/remove disabled, with a tooltip, when repo.readOnly — restore itself stays enabled since it writes to the local filesystem, not the repo); a "Read-only" pill badge next to the repo name when repo.readOnly; "Search" button navigates to SearchPage, passing returnPath+returnStack so back navigation can restore the current directory depth; accepts initialPath+initialPathStack from SearchPage so "open in browser" lands at the right directory; fromSearch flag in location state changes back-button destination (navigate(-1) restores search state from history entry written by window.history.replaceState)
 
 ### `SearchPage.tsx`
 
@@ -307,7 +314,7 @@ File search across every indexed snapshot in a repo at /snapshots/:repoId/search
 
 ### `DiffPage.tsx`
 
-Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; client-side tree from flat entries; summary bar; restore from diff; truncation warning
+Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; client-side tree from flat entries; clicking a folder row opens it (#65); summary bar; restore from diff; truncation warning
 
 ### `BackupPlansPage.tsx`
 

@@ -19,6 +19,7 @@ import EmptyState from "../components/EmptyState";
 import Spinner from "../components/Spinner";
 import ProgressBar from "../components/ProgressBar";
 import { TrashIcon, SearchIcon, RestoreIcon, CheckCircleIcon, XCircleIcon, WarningIcon, WarningSolidIcon, ChevronDownIcon } from "../components/icons";
+import { isSelectingText } from "../lib/utils";
 
 const PAGE_SIZE = 10;
 
@@ -639,7 +640,12 @@ export default function SnapshotsPage() {
                   <tr
                     key={snap.id}
                     className={`hover:bg-gray-900/50 transition-colors ${selectedIds.has(snap.id) ? "bg-gray-900/40" : ""}`}
-                    onClick={selectMode ? () => toggleSelectOne(snap.id) : undefined}
+                    onClick={(e) => {
+                      if (isSelectingText(e.currentTarget)) return;
+                      if (selectMode) toggleSelectOne(snap.id);
+                      // detail > 1: the second half of a double-click.
+                      else if (e.detail <= 1) navigate(`/snapshots/${repoId}/${snap.id}/browse`, { state: { snapshot: snap } });
+                    }}
                     onContextMenu={(e) => {
                       if (selectMode) return;
                       e.preventDefault();
@@ -703,7 +709,8 @@ export default function SnapshotsPage() {
                         </div>
                       </Tooltip>
                     </td>
-                    <td className="px-4 py-3 max-w-0 w-[32%]">
+                    {/* The whole cell opts out of the row click, so a near miss on × or + tag does nothing. */}
+                    <td className="px-4 py-3 max-w-0 w-[32%]" onClick={selectMode ? undefined : (e) => e.stopPropagation()}>
                       <div className="flex flex-wrap gap-1">
                         {(snap.tags ?? []).map((tag) => (
                           <span
@@ -736,7 +743,7 @@ export default function SnapshotsPage() {
                       </div>
                     </td>
                     {!selectMode && (
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-2 justify-end">
                           <ActionButton
                             label="Browse"

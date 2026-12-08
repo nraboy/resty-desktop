@@ -50,6 +50,7 @@ export default function ActionButton({
         border border-transparent wide:border-gray-700 wide:hover:border-gray-600
         transition-colors disabled:opacity-50 disabled:cursor-not-allowed
         disabled:hover:text-gray-400 disabled:hover:bg-transparent disabled:wide:hover:border-gray-700
+        group-hover/card:enabled:hover:bg-gray-950 group-hover/card:enabled:hover:border-gray-600
         ${toneClasses[tone]} ${className}`}
     >
       {icon}
