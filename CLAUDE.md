@@ -45,6 +45,7 @@ src/
     AppendOnlyField.tsx   # "Append-only server" checkbox + info tooltip, for `rest:http(s)` paths only — see docs/frontend.md
     BackupWarningsList.tsx # Shared detail view for a backup that completed with warnings (restic exit 3): missing sources first, unreadable files, retention-skipped note, macOS FDA hint — see docs/frontend.md
     Button.tsx            # primary/secondary/danger/ghost variants
+    ClearLogsModal.tsx    # Logs page's delete-history dialog (older than 30/14 days, or all) — see docs/frontend.md
     ContextMenu.tsx       # Portal-rendered right-click menu; auto-nudges onto screen; the click that dismisses it does nothing else — see docs/frontend.md
     EmptyState.tsx        # Empty list placeholder
     icons.tsx             # Canonical glyph icons — single source for every icon used in more than one place; same meaning = same drawing
@@ -86,7 +87,7 @@ src/
     BackupPlanEditPage.tsx # Create/edit plan: sources (Paths | List files tabs, `--files-from`; both kept sorted), tags, excludes (Simple | Expert) + exclude pattern files (`--(i)exclude-file`), retention (+ `--keep-tag` exemptions), bandwidth limits, advanced options (pack size; Windows-only cloud-files/VSS flags), webhooks — see docs/frontend.md
     SchedulesPage.tsx     # List schedules; toggle/delete; read-only-repo warnings
     ScheduleEditPage.tsx  # Create/edit schedule (cron expr, backup plans); read-only-repo badges
-    LogsPage.tsx          # Backup history log; paginated; expandable error rows
+    LogsPage.tsx          # Backup history log; paginated; expandable error rows; Clear Logs (by age or all)
     SettingsPage.tsx      # Theme, tray, launch-at-login, auto-unlock, restic path, default retention, prune all, import/export, cache — see docs/frontend.md and docs/decisions.md
 src-tauri/
   src/

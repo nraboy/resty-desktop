@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { listen } from "@tauri-apps/api/event";
 import { checkFullDiskAccess, getBackupWarnings, listBackupHistory } from "../lib/invoke";
 import type { FullDiskAccessStatus } from "../lib/invoke";
 import { CANCELLED_BACKUP_ERROR } from "../lib/types";
@@ -10,6 +11,7 @@ import Button from "../components/Button";
 import EmptyState from "../components/EmptyState";
 import TruncatedText from "../components/TruncatedText";
 import BackupWarningsList from "../components/BackupWarningsList";
+import ClearLogsModal from "../components/ClearLogsModal";
 import { CheckCircleIcon, XCircleIcon, MinusCircleIcon, WarningIcon } from "../components/icons";
 
 const PAGE_SIZE = 10;
@@ -26,6 +28,8 @@ export default function LogsPage() {
   const [warningDetail, setWarningDetail] = useState<Record<string, BackupWarning[] | null>>({});
   // macOS Full Disk Access state, for the hint on permission warnings. Unknown = no hint.
   const [fdaStatus, setFdaStatus] = useState<FullDiskAccessStatus | null>(null);
+
+  const [clearOpen, setClearOpen] = useState(false);
 
   const toggleExpanded = (entry: BackupHistoryEntry) => {
     const opening = expanded !== entry.id;
@@ -55,6 +59,16 @@ export default function LogsPage() {
     checkFullDiskAccess().then(setFdaStatus).catch(() => {});
   }, []);
 
+  // While the Clear Logs dialog is open, keep the list current so its counts include runs
+  // logged since the page loaded.
+  useEffect(() => {
+    if (!clearOpen) return;
+    const refresh = () => { listBackupHistory().then(setEntries).catch(() => {}); };
+    refresh();
+    const unlisten = listen("backup:history-updated", refresh);
+    return () => { unlisten.then((fn) => fn()); };
+  }, [clearOpen]);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -70,8 +84,21 @@ export default function LogsPage() {
           <h1 className="text-xl font-semibold text-gray-100">Backup Logs</h1>
           <p className="text-sm text-gray-500 mt-0.5">History of all backup runs.</p>
         </div>
-        <Button variant="secondary" onClick={load}>Refresh</Button>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => setClearOpen(true)} disabled={entries.length === 0}>
+            Clear Logs…
+          </Button>
+          <Button variant="secondary" onClick={load}>Refresh</Button>
+        </div>
       </div>
+
+      {clearOpen && (
+        <ClearLogsModal
+          entries={entries}
+          onClose={() => setClearOpen(false)}
+          onCleared={() => { setClearOpen(false); load(); }}
+        />
+      )}
 
       {error && (
         <p className="text-sm text-red-300 mb-4">{error}</p>

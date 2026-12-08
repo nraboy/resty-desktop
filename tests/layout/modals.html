@@ -9,7 +9,7 @@ const SC = [
   ["/snapshots/repo-1", "text:+ tag"], ["/snapshots/repo-1", "text:Unlock"], ["/snapshots/repo-3", "text:Unlock"],
   [`/snapshots/repo-1/${s0}/browse`, "text:Restore"],
   ["/backup-plans", "title:Run backup"], ["/backup-plans", "text:Delete"], ["/schedules", "text:Delete"],
-  ["/settings", "text:Prune All"], ["/settings", "text:Export"],
+  ["/logs", "text:Clear Logs"], ["/settings", "text:Prune All"], ["/settings", "text:Export"],
 ];
 const WIDTHS = (new URLSearchParams(location.search).get("widths") || "1024,1366").split(",").map(Number); const out = []; const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const short = (el) => (el.tagName.toLowerCase() + (typeof el.className === "string" && el.className ? "." + el.className.split(/\s+/).slice(0, 3).join(".") : "") + ":" + (el.textContent || "").trim().slice(0, 28)).slice(0, 100);

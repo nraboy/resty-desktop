@@ -396,6 +396,10 @@ export const getDbSize = (): Promise<DbSize> =>
 export const listBackupHistory = (): Promise<BackupHistoryEntry[]> =>
   invoke("list_backup_history");
 
+/** Deletes history rows started before `before` (unix seconds); omit it to delete them all. */
+export const deleteBackupHistory = (before?: number): Promise<number> =>
+  invoke("delete_backup_history", { before });
+
 export const listPlanLastRuns = (): Promise<PlanLastRun[]> =>
   invoke("list_plan_last_runs");
 

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -2595,6 +2595,17 @@ impl AppDb {
             .unwrap_or_default())
     }
 
+    /// Deletes history rows that started before `before` (unix seconds), or every row when
+    /// `None`. Returns how many were removed. At most `BACKUP_HISTORY_LIMIT` rows, so cheap.
+    pub fn delete_backup_history(&self, before: Option<i64>) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM backup_history WHERE ?1 IS NULL OR started_at < ?1",
+            params![before],
+        )
+        .map_err(|e| e.to_string())
+    }
+
     // ── backup history (insert) ───────────────────────────────────────────────
 
     #[allow(clippy::too_many_arguments)]
@@ -3485,6 +3496,18 @@ pub async fn compress_database(app: tauri::AppHandle) -> Result<DbSize, String> 
 #[tauri::command]
 pub fn list_backup_history(db: tauri::State<'_, AppDb>) -> Result<Vec<BackupHistoryEntry>, String> {
     db.list_backup_history()
+}
+
+#[tauri::command]
+pub fn delete_backup_history(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDb>,
+    before: Option<i64>,
+) -> Result<usize, String> {
+    let deleted = db.delete_backup_history(before)?;
+    // Same event a new history row fires, so Recent Logs and "Last run" re-read.
+    let _ = app.emit("backup:history-updated", ());
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -4895,6 +4918,26 @@ mod tests {
         let history = db.list_backup_history().unwrap();
         assert_eq!(history[0].id, "late");
         assert_eq!(history[1].id, "early");
+    }
+
+    #[test]
+    fn delete_backup_history_before_a_cutoff_keeps_the_rest() {
+        let db = test_db();
+        log_entry(&db, "old", 100);
+        log_entry(&db, "at-cutoff", 200);
+        log_entry(&db, "new", 300);
+        assert_eq!(db.delete_backup_history(Some(200)).unwrap(), 1);
+        let ids: Vec<_> = db.list_backup_history().unwrap().into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["new", "at-cutoff"]);
+    }
+
+    #[test]
+    fn delete_backup_history_without_a_cutoff_removes_everything() {
+        let db = test_db();
+        log_entry(&db, "old", 100);
+        log_entry(&db, "new", 300);
+        assert_eq!(db.delete_backup_history(None).unwrap(), 2);
+        assert!(db.list_backup_history().unwrap().is_empty());
     }
 
     // ── list_plan_last_runs ──────────────────────────────────────────────────
