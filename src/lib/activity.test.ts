@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { reduceStatsOps, initialStatsOpsState, reduceIndexBatches, reduceSnapshotIndexes, reduceSchedulerBackup, reducePrune, reduceCleanup, reduceMirror, activeTaskCount, standaloneSnapshotIndexes, type StatsOpsState, type ActiveTaskCountState } from "./activity";
+import { reduceStatsOps, initialStatsOpsState, reduceIndexBatches, reduceSnapshotIndexes, applyQueueSnapshot, findPlanRun, addRunResult, initialBackupQueue, MAX_RUN_RESULTS, reducePrune, reduceCleanup, reduceMirror, activeTaskCount, standaloneSnapshotIndexes, type StatsOpsState, type ActiveTaskCountState } from "./activity";
 import type { TaskEvent } from "./types";
 
 function taskEvent(overrides: Partial<TaskEvent>): TaskEvent {
@@ -269,126 +269,49 @@ describe("reduceSnapshotIndexes", () => {
   });
 });
 
-describe("reduceSchedulerBackup", () => {
-  function schedulerEvent(overrides: Partial<TaskEvent>): TaskEvent {
-    return taskEvent({ origin: "scheduler", kind: "backup", repoId: "repoA", targetId: "planA", ...overrides });
-  }
+const run = (operationId: string, planId: string) => ({
+  operationId, planId, planName: planId, repoId: "repoA", origin: "manual" as const,
+});
+const runningRun = { ...run("op1", "planA"), phase: "backup" as const, startedAt: 0 };
+const queuedRun = { ...run("op2", "planB"), priority: true };
 
-  it("starts a run on a scheduler backup 'started' event", () => {
-    const state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    expect(state).toEqual({
-      runId: "opBackup1",
-      currentOperationId: "opBackup1",
-      planId: "planA",
-      planName: null,
-      progress: null,
-      phase: "backup",
-      backupFinished: false,
-    });
+describe("applyQueueSnapshot", () => {
+  const newer = { revision: 3, running: runningRun, queued: [] };
+
+  it("takes the first real snapshot, including revision 0", () => {
+    const first = { revision: 0, running: null, queued: [] };
+    expect(applyQueueSnapshot(initialBackupQueue, first)).toBe(first);
   });
 
-  it("ignores a manual-origin backup event", () => {
-    const state = reduceSchedulerBackup(null, schedulerEvent({ origin: "manual", operationId: "opBackup1", phase: "started" }));
-    expect(state).toBeNull();
+  it("ignores an older snapshot that arrives late", () => {
+    expect(applyQueueSnapshot(newer, { revision: 2, running: null, queued: [] })).toBe(newer);
   });
 
-  it("updates progress from a matching backup progress event", () => {
-    let state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({
-      operationId: "opBackup1", phase: "progress",
-      progress: { percentDone: 0.5, itemsDone: 5, itemsTotal: 10 },
-    }));
-    expect(state?.progress).toEqual({ percentDone: 0.5, itemsDone: 5, itemsTotal: 10 });
+  it("ignores a missing snapshot", () => {
+    expect(applyQueueSnapshot(newer, null)).toBe(newer);
   });
+});
 
-  it("ignores a progress event for a stale operationId", () => {
-    const started = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    const result = reduceSchedulerBackup(started, schedulerEvent({ operationId: "opOther", phase: "progress" }));
-    expect(result).toBe(started);
+describe("findPlanRun", () => {
+  const queue = { revision: 1, running: runningRun, queued: [queuedRun] };
+
+  it("finds the running and the queued run of a plan", () => {
+    expect(findPlanRun(queue, "planA")).toBe(runningRun);
+    expect(findPlanRun(queue, "planB")).toBe(queuedRun);
+    expect(findPlanRun(queue, "planC")).toBeUndefined();
   });
+});
 
-  it("stays visible with backupFinished set once the backup op finishes", () => {
-    let state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({ operationId: "opBackup1", phase: "finished" }));
-    expect(state).toMatchObject({ phase: "backup", backupFinished: true, currentOperationId: "opBackup1" });
-  });
-
-  it("clears immediately when the finished backup says retention is skipped", () => {
-    const started = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    const result = reduceSchedulerBackup(started, schedulerEvent({ operationId: "opBackup1", phase: "finished", retentionSkipped: true }));
-    expect(result).toBeNull();
-  });
-
-  it("keeps waiting for retention when retentionSkipped is false or absent", () => {
-    for (const retentionSkipped of [false, undefined]) {
-      const started = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-      const result = reduceSchedulerBackup(started, schedulerEvent({ operationId: "opBackup1", phase: "finished", retentionSkipped }));
-      expect(result).toMatchObject({ backupFinished: true });
+describe("addRunResult", () => {
+  it("keeps only the most recent results", () => {
+    let results = {};
+    for (let i = 0; i <= MAX_RUN_RESULTS; i++) {
+      results = addRunResult(results, { operationId: `op${i}`, planId: "p", status: "completed" });
     }
-  });
-
-  it("ignores a retentionSkipped finish for a stale operationId", () => {
-    const started = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    const result = reduceSchedulerBackup(started, schedulerEvent({ operationId: "opOther", phase: "finished", retentionSkipped: true }));
-    expect(result).toBe(started);
-  });
-
-  it("clears on a matching backup failed/cancelled event", () => {
-    for (const phase of ["failed", "cancelled"] as const) {
-      const started = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-      const result = reduceSchedulerBackup(started, schedulerEvent({ operationId: "opBackup1", phase }));
-      expect(result).toBeNull();
-    }
-  });
-
-  it("transitions to retention on a matching forget 'started' event once the backup has finished", () => {
-    let state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({ operationId: "opBackup1", phase: "finished" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({ kind: "forget", operationId: "opForget1", phase: "started" }));
-    expect(state).toMatchObject({ phase: "retention", currentOperationId: "opForget1", runId: "opBackup1" });
-  });
-
-  it("ignores a forget 'started' event before the backup has finished", () => {
-    const started = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    const result = reduceSchedulerBackup(started, schedulerEvent({ kind: "forget", operationId: "opForget1", phase: "started" }));
-    expect(result).toBe(started);
-  });
-
-  it("ignores a forget 'started' event for a different plan", () => {
-    let state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({ operationId: "opBackup1", phase: "finished" }));
-    const result = reduceSchedulerBackup(state, schedulerEvent({ kind: "forget", operationId: "opForget1", phase: "started", targetId: "planB" }));
-    expect(result).toBe(state);
-  });
-
-  it("clears on a matching forget finished/failed event", () => {
-    for (const phase of ["finished", "failed"] as const) {
-      let state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started" }));
-      state = reduceSchedulerBackup(state, schedulerEvent({ operationId: "opBackup1", phase: "finished" }));
-      state = reduceSchedulerBackup(state, schedulerEvent({ kind: "forget", operationId: "opForget1", phase: "started" }));
-      state = reduceSchedulerBackup(state, schedulerEvent({ kind: "forget", operationId: "opForget1", phase }));
-      expect(state).toBeNull();
-    }
-  });
-
-  it("a new plan's 'started' event displaces the previous plan's lingering finished state", () => {
-    let state = reduceSchedulerBackup(null, schedulerEvent({ operationId: "opBackup1", phase: "started", targetId: "planA" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({ operationId: "opBackup1", phase: "finished", targetId: "planA" }));
-    state = reduceSchedulerBackup(state, schedulerEvent({ operationId: "opBackup2", phase: "started", targetId: "planB" }));
-    expect(state).toEqual({
-      runId: "opBackup2",
-      currentOperationId: "opBackup2",
-      planId: "planB",
-      planName: null,
-      progress: null,
-      phase: "backup",
-      backupFinished: false,
-    });
-  });
-
-  it("ignores non-backup/forget scheduler task kinds", () => {
-    const result = reduceSchedulerBackup(null, schedulerEvent({ kind: "stats", phase: "started" }));
-    expect(result).toBeNull();
+    const ids = Object.keys(results);
+    expect(ids).toHaveLength(MAX_RUN_RESULTS);
+    expect(ids).not.toContain("op0");
+    expect(ids).toContain(`op${MAX_RUN_RESULTS}`);
   });
 });
 
@@ -576,7 +499,7 @@ describe("reduceMirror", () => {
 describe("activeTaskCount", () => {
   const empty: ActiveTaskCountState = {
     indexing: null,
-    activeBackup: null,
+    backupQueue: initialBackupQueue,
     activePrune: null,
     activeCleanup: null,
     statsRefreshing: [],
@@ -595,10 +518,10 @@ describe("activeTaskCount", () => {
     expect(activeTaskCount(buildState({ indexing: { cached: 3, total: 10 } }))).toBe(1);
   });
 
-  it("counts a scheduler backup as one task", () => {
+  it("counts the running backup and each queued one", () => {
     expect(activeTaskCount(buildState({
-      activeBackup: { runId: "r1", currentOperationId: "r1", planId: "p1", planName: "Nightly", progress: null, phase: "backup", backupFinished: false },
-    }))).toBe(1);
+      backupQueue: { revision: 1, running: runningRun, queued: [queuedRun] },
+    }))).toBe(2);
   });
 
   it("counts a prune as one task", () => {

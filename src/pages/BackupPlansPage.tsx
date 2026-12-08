@@ -3,10 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { cancelBackup, checkFullDiskAccess, forgetByPlan, listBackupPlans, listPlanLastRuns, listRepos, removeBackupPlan, runBackup } from "../lib/invoke";
 import type { FullDiskAccessStatus } from "../lib/invoke";
-import type { BackupOutcome, BackupPlan, BackupProgress, PlanLastRun, Repository } from "../lib/types";
+import type { BackupPlan, PlanLastRun, Repository } from "../lib/types";
 import { CANCELLED_BACKUP_ERROR } from "../lib/types";
 import { formatDuration, formatPlanSources, formatRelative, formatTimestamp } from "../lib/format";
-import { useActivity } from "../lib/activity";
+import { findPlanRun, useActivity } from "../lib/activity";
 import { isPermissionWarning, isWindows, needsFullDiskAccess, planMatchesFilter, planReadPaths } from "../lib/utils";
 import { APPEND_ONLY_TITLE } from "../lib/backends";
 import Button from "../components/Button";
@@ -31,24 +31,21 @@ export default function BackupPlansPage() {
   const [lastRuns, setLastRuns] = useState<Record<string, PlanLastRun> | null>(null);
   // Subscribing to clockTick (bumps every 60s) re-renders the page so the relative
   // "Last run" labels stay fresh without a refetch.
-  const { clockTick } = useActivity();
+  const { clockTick, backupQueue, backupProgress, runResults } = useActivity();
   void clockTick;
 
   const [deleteTarget, setDeleteTarget] = useState<BackupPlan | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // The modal only watches a run in the backend's queue; closing it never stops anything.
   const [backupPlan, setBackupPlan] = useState<BackupPlan | null>(null);
-  const [backupRunning, setBackupRunning] = useState(false);
-  const [backupCancelling, setBackupCancelling] = useState(false);
-  const [backupError, setBackupError] = useState("");
-  const [backupDone, setBackupDone] = useState(false);
-  // What the last completed run reported (warnings, retention skipped); null until one finishes.
-  const [backupOutcome, setBackupOutcome] = useState<BackupOutcome | null>(null);
-  const [progress, setProgress] = useState<BackupProgress | null>(null);
-  const [applyingRetention, setApplyingRetention] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const unlistenRef = useRef<(() => void) | null>(null);
-  const elapsedTimerRef = useRef<number | null>(null);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  // A failure to queue or cancel; a failed *run* is reported by its result.
+  const [requestError, setRequestError] = useState("");
+  // `${operationId}:${phase}` of the Stop/Skip already clicked.
+  const [stoppingKey, setStoppingKey] = useState("");
+  const [now, setNow] = useState(() => Date.now());
 
   const [contextMenu, setContextMenu] = useState<{ plan: BackupPlan; x: number; y: number } | null>(null);
 
@@ -240,104 +237,86 @@ export default function BackupPlansPage() {
       setFdaWarningPlan(plan);
       return;
     }
+    showBackupModal(plan);
+  };
+
+  // Which plan the modal shows right now, for replies that arrive after it was closed.
+  const openPlanIdRef = useRef<string | null>(null);
+
+  const showBackupModal = (plan: BackupPlan) => {
+    openPlanIdRef.current = plan.id;
     setBackupPlan(plan);
-    setBackupError("");
-    setBackupDone(false);
-    setBackupOutcome(null);
-    setProgress(null);
+    setRunId(findPlanRun(backupQueue, plan.id)?.operationId ?? null);
+    setRequestError("");
+    setStoppingKey("");
   };
 
   const proceedAfterFdaWarning = () => {
     const plan = fdaWarningPlan;
     setFdaWarningPlan(null);
-    if (plan) {
-      setBackupPlan(plan);
-      setBackupError("");
-      setBackupDone(false);
-      setBackupOutcome(null);
-      setProgress(null);
-    }
+    if (plan) showBackupModal(plan);
   };
-
-  const stopElapsedTimer = () => {
-    if (elapsedTimerRef.current != null) {
-      clearInterval(elapsedTimerRef.current);
-      elapsedTimerRef.current = null;
-    }
-  };
-
-  // Clear the elapsed timer and release the "backup:progress" listener if the page unmounts
-  // mid-backup — without the latter, the listener stays registered (and calling setProgress on
-  // an unmounted component) for the rest of the backup's run, since startBackup's own cleanup
-  // only fires once the backup itself settles.
-  useEffect(() => () => {
-    stopElapsedTimer();
-    unlistenRef.current?.();
-    unlistenRef.current = null;
-  }, []);
 
   const closeBackupModal = () => {
-    if (backupRunning) return;
-    unlistenRef.current?.();
-    unlistenRef.current = null;
+    openPlanIdRef.current = null;
     setBackupPlan(null);
   };
 
+  // Attach if a run of this plan appears while the modal is still waiting for a click.
+  const attachedRunId = backupPlan ? findPlanRun(backupQueue, backupPlan.id)?.operationId : undefined;
+  useEffect(() => {
+    if (!runId && attachedRunId) setRunId(attachedRunId);
+  }, [runId, attachedRunId]);
+
+  // Also "Run next": for a plan waiting as a scheduled run, the backend moves it ahead and
+  // returns the same id.
   const startBackup = async () => {
     if (!backupPlan) return;
-    setBackupRunning(true);
-    setBackupCancelling(false);
-    setBackupError("");
-    setBackupDone(false);
-    setBackupOutcome(null);
-    setProgress(null);
-    setApplyingRetention(false);
-
-    // Wall-clock elapsed timer: runs until backup *and* retention finish, since
-    // restic's reported secondsElapsed freezes once status lines stop streaming.
-    const startedAt = Date.now();
-    setElapsedSeconds(0);
-    stopElapsedTimer();
-    elapsedTimerRef.current = window.setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-
-    const unlisten = await listen<BackupProgress>("backup:progress", (event) => {
-      setProgress(event.payload);
-    });
-    unlistenRef.current = unlisten;
-
+    const planId = backupPlan.id;
+    setSubmitting(true);
+    setRequestError("");
     try {
-      const outcome = await runBackup(backupPlan);
-      setBackupOutcome(outcome);
-      // Same effective-retention test as the scheduler (a zero-only policy is inert), plus the
-      // backend's retentionSkipped flag (a whole source path was missing, so this snapshot is
-      // incomplete and pruning against it could delete complete ones).
-      if (backupPlan.retention && hasRetentionRules(backupPlan) && !outcome.retentionSkipped) {
-        setApplyingRetention(true);
-        try {
-          await forgetByPlan(backupPlan.repoId, backupPlan.tags, backupPlan.paths, backupPlan.retention, backupPlan.id);
-        } catch (pruneErr: any) {
-          setBackupError("Backup succeeded but applying retention failed: " + String(pruneErr));
-          return;
-        } finally {
-          setApplyingRetention(false);
-        }
-      }
-      setBackupDone(true);
+      const id = await runBackup(planId);
+      if (openPlanIdRef.current === planId) setRunId(id);
     } catch (err: any) {
-      const msg = String(err);
-      if (!msg.includes("cancelled")) {
-        setBackupError(msg);
-      }
+      if (openPlanIdRef.current === planId) setRequestError(String(err));
     } finally {
-      stopElapsedTimer();
-      unlisten();
-      unlistenRef.current = null;
-      setBackupRunning(false);
-      setBackupCancelling(false);
+      setSubmitting(false);
     }
   };
+
+  const stopRun = async (operationId: string, key: string) => {
+    setStoppingKey(key);
+    try {
+      await cancelBackup(operationId);
+    } catch (err: any) {
+      // The run is untouched, so allow a retry.
+      setStoppingKey("");
+      setRequestError(String(err));
+    }
+  };
+
+  const result = runId ? runResults[runId] : undefined;
+  const running = !result && backupQueue.running?.operationId === runId ? backupQueue.running : null;
+  const position = backupQueue.queued.findIndex((r) => r.operationId === runId);
+  const queued = !result && position >= 0 ? backupQueue.queued[position] : null;
+  const ahead = position + (backupQueue.running ? 1 : 0);
+  const laneBusy = !!backupQueue.running || backupQueue.queued.length > 0;
+  const progress =
+    running && backupProgress?.operationId === running.operationId ? backupProgress.progress : null;
+  const fromSchedule = (running ?? queued)?.origin === "scheduler";
+  const backupOutcome = result?.outcome ?? null;
+  const isStopping = !!running && stoppingKey === `${running.operationId}:${running.phase}`;
+
+  // Wall-clock elapsed time: restic's own secondsElapsed freezes once status lines stop.
+  const runningSince = running?.startedAt;
+  useEffect(() => {
+    if (runningSince == null) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [runningSince]);
+  const elapsedSeconds = running ? Math.max(0, Math.floor(now / 1000) - running.startedAt) : 0;
 
   if (loading) {
     return (
@@ -447,7 +426,14 @@ export default function BackupPlansPage() {
                 className="group flex-1 min-w-0"
                 onClick={() => selectMode ? toggleSelectOne(plan.id) : navigate(`/backup-plans/${plan.id}`)}
               >
-                <TruncatedText as="p" text={plan.name} className="text-sm font-medium text-gray-100 group-hover:text-blue-400 transition-colors truncate" />
+                <div className="flex items-center gap-2 min-w-0">
+                  <TruncatedText as="p" text={plan.name} className="text-sm font-medium text-gray-100 group-hover:text-blue-400 transition-colors truncate" />
+                  {findPlanRun(backupQueue, plan.id) && (
+                    <span className="text-[10px] uppercase tracking-wide font-medium px-1.5 py-0.5 rounded bg-blue-900/40 border border-blue-700/50 text-blue-300 flex-shrink-0 whitespace-nowrap">
+                      {backupQueue.running?.planId === plan.id ? "Running" : "Queued"}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-gray-500 mt-0.5 truncate">
                   {repoName(plan.repoId)} &middot;{" "}
                   {formatPlanSources(plan)}
@@ -802,16 +788,33 @@ export default function BackupPlansPage() {
             </div>
 
             <div className="min-h-[76px] flex flex-col justify-center">
-              {backupRunning && (
+              {!runId && laneBusy && (
+                <p className="text-sm text-gray-400 break-words">
+                  {backupQueue.running ? `${backupQueue.running.planName} is backing up.` : "Other backups are waiting."}
+                  {" "}This one will be added to the queue.
+                </p>
+              )}
+              {runId && !result && !running && !queued && (
+                <p className="text-sm text-gray-400">Starting…</p>
+              )}
+              {queued && (
+                <p className="text-sm text-gray-400">
+                  This plan is already queued{queued.priority ? "" : " by a schedule"}. {ahead} ahead.
+                </p>
+              )}
+              {running && (
                 <div className="space-y-2">
+                  {fromSchedule && (
+                    <p className="text-sm text-gray-400">This plan is already running from a schedule.</p>
+                  )}
                   <div className="flex justify-between text-xs text-gray-400">
                     <span>
                       {progress
-                        ? `${progress.filesDone.toLocaleString()} / ${progress.totalFiles.toLocaleString()} files`
-                        : "Starting…"}
+                        ? `${(progress.itemsDone ?? 0).toLocaleString()} / ${(progress.itemsTotal ?? 0).toLocaleString()} files`
+                        : running.phase === "backup" ? "Starting…" : "Backup saved"}
                     </span>
                     <span>
-                      {!applyingRetention && progress && progress.secondsRemaining != null
+                      {running.phase === "backup" && progress?.secondsRemaining != null
                         ? `~${formatDuration(progress.secondsRemaining)} remaining`
                         : `${formatDuration(elapsedSeconds)} elapsed`}
                     </span>
@@ -819,25 +822,32 @@ export default function BackupPlansPage() {
                   <div className="w-full bg-gray-800 rounded-full h-2 overflow-hidden">
                     <div
                       className="bg-blue-500 h-2 rounded-full transition-all duration-500"
-                      style={{ width: `${((progress?.percentDone ?? 0) * 100).toFixed(1)}%` }}
+                      style={{ width: `${((progress?.percentDone ?? (running.phase === "backup" ? 0 : 1)) * 100).toFixed(1)}%` }}
                     />
                   </div>
-                  {applyingRetention ? (
+                  {running.phase === "retention" ? (
                     <p className="text-xs text-gray-400">Applying retention rules…</p>
+                  ) : running.phase === "waitingForRepo" ? (
+                    <p className="text-xs text-gray-400">Waiting for the repository to be free…</p>
                   ) : (
-                    <p className="text-xs text-gray-500 font-mono truncate" title={progress?.currentFiles[0] ?? ""}>
-                      {progress?.currentFiles[0] ?? "Backing up…"}
+                    <p className="text-xs text-gray-500 font-mono truncate" title={progress?.currentFiles?.[0] ?? ""}>
+                      {progress?.currentFiles?.[0] ?? "Backing up…"}
                     </p>
                   )}
                 </div>
               )}
 
-              {backupError && (
+              {(requestError || result?.error || result?.retentionError) && (
                 <div className="p-3 bg-red-900/30 border border-red-700 rounded-lg text-sm text-red-300 font-mono whitespace-pre-wrap break-all">
-                  {backupError}
+                  {requestError ||
+                    result?.error ||
+                    `Backup succeeded, but retention was not applied: ${result?.retentionError}`}
                 </div>
               )}
-              {backupDone && backupOutcome && backupOutcome.warningCount > 0 && (
+              {result?.status === "cancelled" && (
+                <p className="text-sm text-gray-400">Backup cancelled.</p>
+              )}
+              {backupOutcome && backupOutcome.warningCount > 0 && (
                 <div className="p-3 bg-amber-900/20 border border-amber-700/50 rounded-lg text-sm space-y-2 max-h-72 overflow-auto">
                   <p className="text-amber-300 font-medium">
                     {backupOutcome.missingSourceCount > 0
@@ -854,10 +864,10 @@ export default function BackupPlansPage() {
                   />
                 </div>
               )}
-              {backupDone && !(backupOutcome && backupOutcome.warningCount > 0) && (
+              {backupOutcome && backupOutcome.warningCount === 0 && !result?.retentionError && (
                 <div className="p-3 bg-green-900/30 border border-green-700 rounded-lg text-sm text-green-300">
                   Backup completed successfully.
-                  {backupOutcome?.retentionSkippedReason === "appendOnly" && !!backupPlan?.retention && hasRetentionRules(backupPlan) && (
+                  {backupOutcome.retentionSkippedReason === "appendOnly" && !!backupPlan?.retention && hasRetentionRules(backupPlan) && (
                     <span className="block text-amber-300 mt-1">
                       Retention was not applied: this repository is on an append-only server, which
                       refuses to delete snapshots.
@@ -867,37 +877,46 @@ export default function BackupPlansPage() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2 pt-1">
-              {backupDone || backupError ? (
-                <Button variant="secondary" onClick={closeBackupModal}>Close</Button>
-              ) : (
-                <>
-                  {backupRunning ? (
-                    <Button
-                      variant="danger"
-                      disabled={backupCancelling}
-                      onClick={async () => {
-                        setBackupCancelling(true);
-                        try {
-                          await cancelBackup();
-                        } catch {
-                          // A rejected cancel would otherwise leave backupCancelling stuck
-                          // true with "Stopping…" showing forever and Stop disabled — the
-                          // backup itself is still running untouched, so roll back rather
-                          // than stranding the user with no way to retry.
-                          setBackupCancelling(false);
-                        }
-                      }}
-                    >
-                      {backupCancelling ? "Stopping…" : "Stop Backup"}
-                    </Button>
-                  ) : (
-                    <Button variant="secondary" onClick={closeBackupModal}>Cancel</Button>
-                  )}
-                  <Button onClick={startBackup} loading={backupRunning} disabled={backupRunning}>
-                    {backupRunning ? "Running…" : "Start Backup"}
-                  </Button>
-                </>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <Button variant="secondary" onClick={closeBackupModal}>
+                {runId ? "Close" : "Cancel"}
+              </Button>
+              {running?.phase === "backup" && (
+                <Button
+                  variant="danger"
+                  disabled={isStopping}
+                  onClick={() => stopRun(running.operationId, `${running.operationId}:${running.phase}`)}
+                >
+                  {isStopping ? "Stopping…" : fromSchedule ? "Stop scheduled backup" : "Stop Backup"}
+                </Button>
+              )}
+              {running?.phase === "waitingForRepo" && (
+                <Button
+                  variant="danger"
+                  disabled={isStopping}
+                  onClick={() => stopRun(running.operationId, `${running.operationId}:${running.phase}`)}
+                >
+                  Skip retention
+                </Button>
+              )}
+              {queued && (
+                <Button
+                  variant="danger"
+                  disabled={stoppingKey === `${queued.operationId}:queued`}
+                  onClick={() => stopRun(queued.operationId, `${queued.operationId}:queued`)}
+                >
+                  Remove from queue
+                </Button>
+              )}
+              {queued && !queued.priority && (
+                <Button onClick={startBackup} loading={submitting} disabled={submitting}>
+                  Run next
+                </Button>
+              )}
+              {!runId && (
+                <Button onClick={startBackup} loading={submitting} disabled={submitting}>
+                  {laneBusy ? "Add to Queue" : "Start Backup"}
+                </Button>
               )}
             </div>
           </div>

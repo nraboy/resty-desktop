@@ -102,9 +102,13 @@ pub async fn unlock_app(
     Ok(())
 }
 
-#[tauri::command]
-pub fn lock_app(master_key: State<'_, MasterKey>) -> Result<(), String> {
-    master_key.clear()
+// `(async)`: keeps the history writes for cancelled backups off the main thread.
+#[tauri::command(async)]
+pub fn lock_app(app: AppHandle, master_key: State<'_, MasterKey>) -> Result<(), String> {
+    master_key.clear()?;
+    // Nothing new starts while locked; a backup already running finishes.
+    crate::scheduler::cancel_all_queued(&app);
+    Ok(())
 }
 
 /// Re-derives with a new salt, re-encrypts all passwords, updates DB.
@@ -178,6 +182,8 @@ pub fn reset_app(
     db: State<'_, AppDb>,
     master_key: State<'_, MasterKey>,
 ) -> Result<(), String> {
+    // Before the wipe, so queued runs can't start against a reset database.
+    crate::scheduler::cancel_all_queued(&app);
     db.reset_all()?;
     // Best-effort: the autostart entry lives in the OS (LaunchAgent plist / HKCU Run value /
     // XDG .desktop), not in app_settings, so reset_all can't reach it. Left behind, the machine

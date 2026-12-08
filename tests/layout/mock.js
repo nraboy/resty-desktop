@@ -87,6 +87,12 @@
     get_repo_stats: (a) => (a.repoId === "repo-2" ? null : { total_size: 456789012345, total_file_count: 1234567, snapshots_count: 1234, raw_size: 123456789012, cached_at: now - 7200 }),
     list_snapshots: () => snapshots, get_snapshot_index_status: () => Object.fromEntries(snapshots.map((s, i) => [s.id, i % 3 === 1 ? "pending" : "complete"])),
     get_index_progress: () => ({ cached: 5, total: 10 }), get_active_index_batch: () => null,
+    // A busy lane with a long-named run and queue, so the rows, badges and modal text are measured.
+    get_backup_queue: () => ({
+      revision: 1,
+      running: { operationId: "run-1", planId: plans[1].id, planName: plans[1].name, repoId: plans[1].repoId, origin: "scheduler", phase: "backup", startedAt: now - 90 },
+      queued: [{ operationId: "run-2", planId: plans[0].id, planName: plans[0].name, repoId: plans[0].repoId, origin: "scheduler", priority: false }],
+    }),
     list_files: () => files, search_snapshot_files: () => files, search_repo_files: () => files.map((f) => ({ ...f, snapshotId: snapshots[0].id, snapshotShortId: snapshots[0].short_id })),
     diff_snapshots: () => ({ entries: files.map((f, i) => ({ path: f.path, change: ["added", "removed", "modified"][i % 3] })), totalAdded: 2, totalRemoved: 2, totalModified: 2, truncated: false }),
     get_snapshot_stats: () => ({ totalSize: 123456789, totalFileCount: 4242 }),

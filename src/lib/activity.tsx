@@ -5,9 +5,9 @@
 // these listeners coexist peacefully with the page-local ones that already exist.
 //
 // Scope is deliberately narrow: only activity the user has no other visibility into —
-// background auto-indexing, scheduler-triggered backups, and (as of the `statsRefreshing`
-// field below) in-flight repo stats refreshes. Restore/copy/manual backup still have their own
-// blocking progress modals and are intentionally excluded here. Prune (`activePrune` below) was
+// background auto-indexing, backups, and (as of the `statsRefreshing` field below) in-flight
+// repo stats refreshes. Restore/copy still have their own blocking progress modals and are
+// intentionally excluded here. Prune (`activePrune` below) was
 // the first deliberate exception to that exclusion, after "Index All": its Settings modal is
 // dismissible, so the operation needs to stay visible/cancellable in the panel independent of
 // whether that modal is open — see reducePrune's doc comment. `activeMirrors` (below) is the
@@ -40,7 +40,7 @@
 // no targetId, carrying `progress.itemsDone`/`itemsTotal`. The absence of `targetId` is what
 // tells the two apart on the wire — see reduceIndexBatches. This is what lets a batch stay
 // visible (with a Stop affordance) after its owning modal (RepoSearchPage) is dismissed or the
-// user navigates away, matching activeBackup's scheduler-visibility model above.
+// user navigates away, as backups do.
 //
 // Tracked as a `Map<operationId, ActiveIndexBatch>` (mirrored into `activeIndexBatches: []` for
 // consumers), the same shape `StatsOpsState` already uses for concurrent stats refreshes, rather
@@ -53,19 +53,11 @@
 // lookup loadUpcoming already does for plan names, just async instead of inline since a batch
 // can start at any time rather than only on mount/refetch.
 //
-// `activeBackup` (the scheduler-triggered backup row) is the last "Active Tasks" consumer
-// migrated onto `task`, retiring the legacy `scheduler:backup-started`/`backup:progress`
-// (guarded)/`scheduler:retention-started`/`scheduler:backup-finished` events outright — the same
-// full-retirement treatment `index:done` got, not an add-alongside. The bus already carries the
-// whole lifecycle via `origin: "scheduler"`: `kind:"backup"` (started/progress/finished, targetId
-// = plan_id) for the transfer phase, then `kind:"forget"` (started/finished, same targetId) for
-// retention — see `reduceSchedulerBackup`. A plan with no retention configured never gets a
-// `forget` op (scheduler.rs only emits one when `has_effective_retention` holds and the backup
-// didn't set `retentionSkipped`), so that case is dismissed by the plan-lookup effect below
-// rather than an event, since only that lookup knows
-// whether retention is actually configured for the plan. The row shows the plan name only (the
-// bus has no schedule name) — resolved the same lazy, cached-DB-read way `indexBatchRepoNames`
-// resolves repo names.
+// Backups (manual and scheduled) are not reconstructed from `task` events. The backend owns the
+// queue (backup_queue.rs) and publishes the whole of it as `backup:queue` snapshots, which are
+// also readable on mount (`getBackupQueue`), so a run already in flight shows up after a lock and
+// unlock. `backup:run-finished` carries each run's outcome; the `task` bus supplies only the
+// transfer progress, matched to the running run by operationId.
 //
 // `activeMirrors` is a further consumer, tracked as a `Map<operationId, ActiveMirror>` — the
 // same shape `activeIndexBatches` uses, and for the same reason: `mirror_repo` (snapshot.rs)
@@ -81,13 +73,61 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { listen } from "@tauri-apps/api/event";
 import {
   getAutoIndexing,
+  getBackupQueue,
   getIndexProgress,
   listBackupHistory,
   listBackupPlans,
   listRepos,
   listSchedules,
 } from "./invoke";
-import type { BackupHistoryEntry, Schedule, TaskEvent, TaskProgress } from "./types";
+import type {
+  BackupHistoryEntry,
+  BackupQueueSnapshot,
+  BackupRunResult,
+  QueuedBackupRun,
+  RunningBackupRun,
+  Schedule,
+  TaskEvent,
+  TaskProgress,
+} from "./types";
+
+/** The backend's revisions start at 0, so any real snapshot replaces this. */
+export const initialBackupQueue: BackupQueueSnapshot = { revision: -1, running: null, queued: [] };
+
+/** Keeps whichever snapshot is newer — the mount-time read can arrive after a live event. */
+export function applyQueueSnapshot(
+  prev: BackupQueueSnapshot,
+  next: BackupQueueSnapshot | null
+): BackupQueueSnapshot {
+  return next && next.revision > prev.revision ? next : prev;
+}
+
+export function findPlanRun(
+  queue: BackupQueueSnapshot,
+  planId: string
+): RunningBackupRun | QueuedBackupRun | undefined {
+  return queue.running?.planId === planId
+    ? queue.running
+    : queue.queued.find((r) => r.planId === planId);
+}
+
+export const MAX_RUN_RESULTS = 20;
+
+/** Keeps the most recent results, keyed by operationId. */
+export function addRunResult(
+  prev: Record<string, BackupRunResult>,
+  result: BackupRunResult
+): Record<string, BackupRunResult> {
+  const entries = Object.entries(prev).filter(([id]) => id !== result.operationId);
+  return Object.fromEntries(
+    [...entries, [result.operationId, result] as const].slice(-MAX_RUN_RESULTS)
+  );
+}
+
+export interface BackupProgressState {
+  operationId: string;
+  progress: TaskProgress;
+}
 
 export interface UpcomingBackup {
   scheduleId: string;
@@ -96,38 +136,15 @@ export interface UpcomingBackup {
   nextRunAt: number;
 }
 
-export interface ActiveScheduledBackup {
-  /** Stable for the whole scheduled run (backup + retention) — set once from the backup op's
-   *  operationId and never reassigned, even once `currentOperationId` adopts the forget op's id
-   *  on the retention transition. Used to key the plan-lookup effect below so it only re-runs
-   *  when a genuinely new run starts, not on every phase change. */
-  runId: string;
-  /** The operationId of whichever `task` op is currently driving this row — the backup op while
-   *  `phase === "backup"`, the forget op once `phase === "retention"`. Used by the reducer to
-   *  match incoming events to this row. */
-  currentOperationId: string;
-  planId: string;
-  /** Resolved lazily via listBackupPlans() — the `task` event only carries the plan id. Null
-   *  while resolving or if the plan was deleted mid-run. */
-  planName: string | null;
-  progress: TaskProgress | null;
-  /** "backup" = bytes transferring; "retention" = the post-backup forget (apply_retention) is
-   *  running. Drives the panel subtitle so the finalize step isn't mistaken for a frozen bar. */
-  phase: "backup" | "retention";
-  /** True once the backup `task` op has reached "finished". A plan with no retention configured
-   *  never gets a "forget" op, so this is what tells the plan-lookup effect it's safe to dismiss
-   *  the row once it confirms no retention is coming, rather than waiting on an event that will
-   *  never arrive. */
-  backupFinished: boolean;
-}
-
 export interface ActivityState {
   /** Background auto-indexing progress; null when auto-indexing is off or fully caught up. */
   indexing: { cached: number; total: number } | null;
-  /** The scheduler-triggered backup currently running, if any. Manual backups never
-   *  populate this — derived from `task` events filtered to `origin === "scheduler"`, see
-   *  `reduceSchedulerBackup`. */
-  activeBackup: ActiveScheduledBackup | null;
+  /** The backup lane: the running run and everything waiting behind it. */
+  backupQueue: BackupQueueSnapshot;
+  /** Latest transfer progress seen; only meaningful while its operationId is the running one. */
+  backupProgress: BackupProgressState | null;
+  /** Outcomes of recently finished runs, keyed by operationId. */
+  runResults: Record<string, BackupRunResult>;
   /** The currently-running prune (prune_all_repos or prune_repo), if any — derived from `kind:
    *  "prune"` task events, single-in-flight app-wide (PruneHandle busy flag), see reducePrune.
    *  Lets the Settings "Prune All" modal be dismissed without cancelling the operation, matching
@@ -209,7 +226,7 @@ export function standaloneSnapshotIndexes(
 /** The fields activeTaskCount reads — a Pick so callers (and unit tests) don't have to supply
  *  the setter/functions in the full ActivityState. */
 export type ActiveTaskCountState = Pick<ActivityState,
-  "indexing" | "activeBackup" | "activePrune" | "activeCleanup" | "statsRefreshing"
+  "indexing" | "backupQueue" | "activePrune" | "activeCleanup" | "statsRefreshing"
   | "activeIndexBatches" | "activeSnapshotIndexes" | "activeMirrors" | "statsRefreshAllProgress">;
 
 /** Number of background tasks the Activity panel surfaces — drives the Sidebar's footer status
@@ -227,7 +244,8 @@ export type ActiveTaskCountState = Pick<ActivityState,
 export function activeTaskCount(state: ActiveTaskCountState): number {
   return (
     (state.indexing != null ? 1 : 0) +
-    (state.activeBackup != null ? 1 : 0) +
+    (state.backupQueue.running != null ? 1 : 0) +
+    state.backupQueue.queued.length +
     (state.activePrune != null ? 1 : 0) +
     (state.activeCleanup != null ? 1 : 0) +
     state.activeIndexBatches.length +
@@ -541,68 +559,6 @@ export function reduceMirror(
   }
 }
 
-/** Pure reducer over `task` events, isolating the scheduler-triggered backup lifecycle (see the
- *  module doc comment above). Filters to `origin === "scheduler"`; `kind:"backup"` drives the
- *  transfer phase, `kind:"forget"` (matched by `targetId === planId`) drives retention. The
- *  no-retention dismissal isn't handled here — the reducer alone can't know whether a plan has
- *  retention configured, so a `finished` backup with no retention just sits with
- *  `backupFinished: true` until the plan-lookup effect in the provider clears it. Exported for a
- *  unit test (see activity.test.ts). */
-export function reduceSchedulerBackup(
-  state: ActiveScheduledBackup | null,
-  event: TaskEvent
-): ActiveScheduledBackup | null {
-  if (event.origin !== "scheduler") return state;
-
-  if (event.kind === "backup") {
-    switch (event.phase) {
-      case "started":
-        return {
-          runId: event.operationId,
-          currentOperationId: event.operationId,
-          planId: event.targetId ?? "",
-          planName: null,
-          progress: null,
-          phase: "backup",
-          backupFinished: false,
-        };
-      case "progress":
-        if (!state || state.currentOperationId !== event.operationId) return state;
-        return { ...state, progress: event.progress ?? state.progress };
-      case "finished":
-        if (!state || state.currentOperationId !== event.operationId) return state;
-        // The backend already decided retention won't follow (a source path was missing — see
-        // BackupOutcome::retention_skipped), so no "forget" op is coming: dismiss now rather
-        // than hang waiting for one.
-        if (event.retentionSkipped) return null;
-        // Stays visible — a "forget" op may still follow (see the no-retention note above).
-        return { ...state, backupFinished: true };
-      case "failed":
-      case "cancelled":
-        if (!state || state.currentOperationId !== event.operationId) return state;
-        return null;
-      default:
-        return state; // "pending"/"cancelling" — backup never emits pending; cancelling is local UI state
-    }
-  }
-
-  if (event.kind === "forget") {
-    switch (event.phase) {
-      case "started":
-        if (!state || !state.backupFinished || event.targetId !== state.planId) return state;
-        return { ...state, currentOperationId: event.operationId, phase: "retention" };
-      case "finished":
-      case "failed":
-        if (!state || state.currentOperationId !== event.operationId) return state;
-        return null;
-      default:
-        return state;
-    }
-  }
-
-  return state;
-}
-
 const ActivityContext = createContext<ActivityState | null>(null);
 
 export function useActivity(): ActivityState {
@@ -636,7 +592,9 @@ async function loadIndexing(): Promise<{ cached: number; total: number } | null>
 
 export function ActivityProvider({ children }: { children: ReactNode }) {
   const [indexing, setIndexing] = useState<{ cached: number; total: number } | null>(null);
-  const [activeBackup, setActiveBackup] = useState<ActiveScheduledBackup | null>(null);
+  const [backupQueue, setBackupQueue] = useState<BackupQueueSnapshot>(initialBackupQueue);
+  const [backupProgress, setBackupProgress] = useState<BackupProgressState | null>(null);
+  const [runResults, setRunResults] = useState<Record<string, BackupRunResult>>({});
   const [activePrune, setActivePrune] = useState<ActivePrune | null>(null);
   const [activeCleanup, setActiveCleanup] = useState<ActiveCleanup | null>(null);
   const [upcoming, setUpcoming] = useState<UpcomingBackup[]>([]);
@@ -659,11 +617,6 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   // activeSnapshotIndexes is derived from this on every "task" event via
   // reduceSnapshotIndexes; same compare-by-reference discipline as indexBatchesRef above.
   const snapshotIndexesRef = useRef<Map<string, ActiveSnapshotIndex>>(new Map());
-  // activeBackup is derived from this on every "task" event via reduceSchedulerBackup; also
-  // written directly by the plan-lookup effect below (planName resolution, no-retention
-  // dismissal) so the ref stays the source of truth the next reduce builds on rather than
-  // reverting a plan name the reducer itself never sets.
-  const schedulerBackupRef = useRef<ActiveScheduledBackup | null>(null);
   // activePrune is derived from this on every "task" event via reducePrune; same
   // compare-by-reference discipline as the refs above.
   const pruneRef = useRef<ActivePrune | null>(null);
@@ -692,20 +645,25 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
     // complete, which is when the next fire time is actually known.
     const unlistenSchedulesChanged = listen("schedules:changed", refreshUpcoming);
 
-    // Fires for every backup, manual or scheduled (snapshot.rs's execute_backup) — unlike the
-    // scheduler-only lifecycle activeBackup tracks below, this covers manual runs too, so a
-    // manually-run backup doesn't stay missing from Recent Logs until the next scheduled tick.
+    // Fires for every backup history write.
     const unlistenHistoryUpdated = listen("backup:history-updated", refreshLogs);
+
+    const applyQueue = (s: BackupQueueSnapshot) => setBackupQueue((prev) => applyQueueSnapshot(prev, s));
+    const unlistenQueue = listen<BackupQueueSnapshot>("backup:queue", (e) => applyQueue(e.payload));
+    // Read only once the listener is registered, so no change can fall between the two.
+    unlistenQueue.then(() => getBackupQueue()).then(applyQueue).catch(() => {});
+    const unlistenRunFinished = listen<BackupRunResult>("backup:run-finished", (e) =>
+      setRunResults((prev) => addRunResult(prev, e.payload)),
+    );
 
     // Subscriber to the unified `task` bus — see module doc comment above. "stats" kind events
     // drive statsRefreshing/statsFailed; "index" kind events (replacing the legacy index:done)
     // trigger a plain refetch, and each batch-level "index" op (no targetId) additionally
-    // drives activeIndexBatches; "backup"/"forget" kind events with origin "scheduler" drive
-    // activeBackup (replacing the legacy scheduler:* events, retired outright). Every other kind
+    // drives activeIndexBatches; "backup" progress drives backupProgress. Every other kind
     // is ignored here (it's still observed by App.tsx's dev-only console.debug effect).
     const unlistenTask = listen<TaskEvent>("task", (e) => {
       statsOpsRef.current = reduceStatsOps(statsOpsRef.current, e.payload);
-      // Every task event of every kind lands here (a scheduled backup emits one per restic
+      // Every task event of every kind lands here (a backup emits one per restic
       // status line), so keep the previous reference unless the id set actually changed —
       // same same-reference discipline as the sibling reducers below.
       const nextRefreshing = [...new Set(statsOpsRef.current.inFlight.values())];
@@ -736,10 +694,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
         snapshotIndexesRef.current = nextSnapIdx;
         setActiveSnapshotIndexes([...nextSnapIdx.values()]);
       }
-      const nextSchedulerBackup = reduceSchedulerBackup(schedulerBackupRef.current, e.payload);
-      if (nextSchedulerBackup !== schedulerBackupRef.current) {
-        schedulerBackupRef.current = nextSchedulerBackup;
-        setActiveBackup(nextSchedulerBackup);
+      if (e.payload.kind === "backup" && e.payload.phase === "progress" && e.payload.progress) {
+        setBackupProgress({ operationId: e.payload.operationId, progress: e.payload.progress });
       }
       const nextPrune = reducePrune(pruneRef.current, e.payload);
       if (nextPrune !== pruneRef.current) {
@@ -763,6 +719,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
       unlistenSnapshotsRefreshed.then((fn) => fn());
       unlistenSchedulesChanged.then((fn) => fn());
       unlistenHistoryUpdated.then((fn) => fn());
+      unlistenQueue.then((fn) => fn());
+      unlistenRunFinished.then((fn) => fn());
       unlistenTask.then((fn) => fn());
     };
   }, []);
@@ -799,57 +757,11 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
     return () => { cancelled = true; };
   }, [batchRepoIdsKey]);
 
-  // Resolves activeBackup's plan name (the `task` event only carries the plan id — same
-  // rationale as indexBatchRepoNames above) via listBackupPlans(), and doubles as the
-  // no-retention dismissal: a plan with no keep_* flag set never gets a "forget" op (see
-  // scheduler.rs), so reduceSchedulerBackup alone can't know to clear the row once the backup
-  // finishes — only this lookup, which sees the plan's actual retention config, can. Keyed on
-  // `runId` (stable across the backup->retention transition) plus `backupFinished` so it
-  // re-checks once the backup completes, when the no-retention case actually becomes decidable.
-  const activeRunId = activeBackup?.runId;
-  const activePlanId = activeBackup?.planId;
-  const activeBackupFinished = activeBackup?.backupFinished ?? false;
-  useEffect(() => {
-    if (!activeRunId || !activePlanId) return;
-    let cancelled = false;
-    listBackupPlans()
-      .then((plans) => {
-        if (cancelled) return;
-        const plan = plans.find((p) => p.id === activePlanId);
-        const r = plan?.retention;
-        // Mirrors the backend's has_effective_retention: 0 means unset, so a zero-only
-        // policy never starts a "forget" op and must be dismissed like no retention at all.
-        const hasRetention = !!r && (
-          (r.keepLast ?? 0) > 0 || (r.keepDaily ?? 0) > 0 || (r.keepWeekly ?? 0) > 0 ||
-          (r.keepMonthly ?? 0) > 0 || (r.keepYearly ?? 0) > 0
-        );
-        setActiveBackup((prev) => {
-          if (!prev || prev.runId !== activeRunId) return prev; // stale — a newer run has since started
-          if (prev.backupFinished && prev.phase === "backup" && !hasRetention) {
-            schedulerBackupRef.current = null;
-            return null;
-          }
-          const next = { ...prev, planName: plan?.name ?? null };
-          schedulerBackupRef.current = next;
-          return next;
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setActiveBackup((prev) => {
-          if (!prev || prev.runId !== activeRunId) return prev;
-          const next = { ...prev, planName: null };
-          schedulerBackupRef.current = next;
-          return next;
-        });
-      });
-    return () => { cancelled = true; };
-  }, [activeRunId, activePlanId, activeBackupFinished]);
-
   return (
     <ActivityContext.Provider
       value={{
-        indexing, activeBackup, activePrune, activeCleanup, upcoming, recentLogs, statsRefreshing,
+        indexing, backupQueue, backupProgress, runResults, activePrune, activeCleanup, upcoming,
+        recentLogs, statsRefreshing,
         statsFailed, activeIndexBatches, activeSnapshotIndexes, activeMirrors, indexBatchRepoNames,
         clockTick, statsRefreshAllProgress, setStatsRefreshAllProgress,
       }}

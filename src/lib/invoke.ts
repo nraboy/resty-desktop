@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ActiveIndexBatchStatus, AppendOnlyProbe, AutoUnlockResult, BackupHistoryEntry, BackupOutcome, BackupPlan, BackupWarning, CheckResult, DbSize, DefaultRetention, DiffResult, ExportSummary, FileEntry, ImportPreview, IndexProgress, NewRepoInput, NotificationSettings, PlanLastRun, Repository, RepoFileHit, ResticStats, RetentionPolicy, Schedule, Snapshot, SnapshotStats, WebhookPreview, WebhookProvider } from "./types";
+import type { ActiveIndexBatchStatus, AppendOnlyProbe, AutoUnlockResult, BackupHistoryEntry, BackupPlan, BackupQueueSnapshot, BackupWarning, CheckResult, DbSize, DefaultRetention, DiffResult, ExportSummary, FileEntry, ImportPreview, IndexProgress, NewRepoInput, NotificationSettings, PlanLastRun, Repository, RepoFileHit, ResticStats, RetentionPolicy, Schedule, Snapshot, SnapshotStats, WebhookPreview, WebhookProvider } from "./types";
 
 // ── auth ──────────────────────────────────────────────────────────────────
 
@@ -247,25 +247,14 @@ export const tagSnapshot = (
 ): Promise<void> =>
   invoke("tag_snapshot", { repoId, snapshotId, addTags, removeTags });
 
-export const runBackup = (plan: BackupPlan): Promise<BackupOutcome> =>
-  invoke("run_backup", {
-    repoId: plan.repoId,
-    planId: plan.id,
-    paths: plan.paths,
-    tags: plan.tags,
-    options: {
-      excludes: plan.excludes,
-      excludeIfPresent: plan.excludeIfPresent,
-      excludeCaches: plan.excludeCaches,
-      limitUpload: plan.limitUpload ?? null,
-      limitDownload: plan.limitDownload ?? null,
-      packSize: plan.packSize ?? null,
-      excludeCloudFiles: plan.excludeCloudFiles,
-      useFsSnapshot: plan.useFsSnapshot,
-      filesFrom: plan.filesFrom ?? [],
-      excludeFiles: plan.excludeFiles ?? [],
-    },
-  });
+// Queues the plan's backup and returns the run's operationId immediately. A plan that is
+// already waiting or transferring returns that run's id. Follow it through the
+// `backup:queue` and `backup:run-finished` events.
+export const runBackup = (planId: string): Promise<string> =>
+  invoke("run_backup", { planId });
+
+export const getBackupQueue = (): Promise<BackupQueueSnapshot> =>
+  invoke("get_backup_queue");
 
 export const unlockRepo = (repoId: string): Promise<void> =>
   invoke("unlock_repo", { repoId });
@@ -291,8 +280,8 @@ export const mirrorRepo = (srcRepoId: string, destRepoId: string): Promise<strin
 export const cancelMirror = (operationId: string): Promise<void> =>
   invoke("cancel_mirror", { operationId });
 
-export const cancelBackup = (): Promise<void> =>
-  invoke("cancel_backup");
+export const cancelBackup = (operationId: string): Promise<void> =>
+  invoke("cancel_backup", { operationId });
 
 export const diffSnapshots = (repoId: string, snapshotA: string, snapshotB: string): Promise<DiffResult> =>
   invoke("diff_snapshots", { repoId, snapshotA, snapshotB });

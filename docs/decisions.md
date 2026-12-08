@@ -98,9 +98,8 @@ as-is. Don't re-flag or "fix" them without understanding why first:
   - **Retention is skipped only for a missing source** (`retention_skipped`). Unreadable files are
     absent from every snapshot alike, so pruning against them is safe; skipping on them would stop a
     chronically-warning plan from ever pruning. A missing source, by contrast, makes this snapshot
-    lack data older ones have, and `keep-*` could prune the complete ones. The backend decides once;
-    `finished` fires before `log_backup`, so the Activity panel learns it from the task event's
-    `retentionSkipped`, not from history.
+    lack data older ones have, and `keep-*` could prune the complete ones. The backend decides once
+    and the queue runner and the run's result both read that flag.
   - Per-file errors come from restic's `error` JSON lines. Verified against restic 0.19.1: they
     arrive on **stderr** (not stdout), and a missing source path produces *no* JSON error at all —
     only the plain line `<path> does not exist, skipping` and exit 3 (exit 1 only when *every*
@@ -167,16 +166,20 @@ as-is. Don't re-flag or "fix" them without understanding why first:
   `detect_kind`'s own output (the dedicated arm already runs first) but would silently make every
   REST repo start being treated as local everywhere else that list is consulted. Pinned by
   `detect_kind_rest_still_counts_as_a_remote_prefix` (`backends.rs`).
+- **All backups share one lane, held through retention (issue #60).** Parallel runs were rejected:
+  restic's memory and CPU use is the constraint, and a backup can collide with another plan's
+  `forget --prune` on the same repo. Manual runs jump ahead of scheduled ones but never stop the
+  running backup. The accepted cost: while retention waits for a busy repository, every queued
+  backup waits too; "Skip retention" is the escape, and there is deliberately no timeout. The queue
+  is in memory only, so a crash mid-schedule loses that schedule's remaining plans (lock and quit
+  log them as Cancelled). An earlier, generic background-task framework (`TaskRegistry`,
+  `KindQueue`) was scrapped; keep this queue specific to backups.
 - **Sync `#[tauri::command]`s are intentionally not wrapped in `spawn_blocking`.** Tauri runs
   non-`async fn` commands (e.g. `get_restic_version`, `list_repos`) on its own thread pool, off
   the async runtime entirely — only `async fn` commands that block need `spawn_blocking`.
-- **`scheduler.rs` calls the *sync* `apply_retention` directly, not through `spawn_blocking`.**
-  It runs inside its own background `tauri::async_runtime::spawn`ed task (not a foreground
-  command), immediately after `execute_backup` (which already does its heavy work via
-  `spawn_blocking`). Only the foreground `forget_by_plan` command wraps `apply_retention` in
-  `spawn_blocking`. (A former `schedule.rs::run_schedule_now` was a third caller — it was a
-  foreground command, not background-spawned — and was removed as dead code: nothing in the UI
-  ever invoked it.)
+- **Both callers of the sync `apply_retention` wrap it in `spawn_blocking`.** The queue runner
+  used to call it directly, which was tolerable for scheduled runs only; now that it carries manual
+  runs too, a repository wait or `forget --prune` must not occupy a runtime worker.
 - **A write op that fails on "already locked" runs plain `restic unlock` once, then retries (issue #43).**
   The reporter's retention runs kept failing on a ~9-hour-old lock from a dead process on the same
   machine; the old 2×2s retries could never help (a stale lock doesn't clear itself), and the only

@@ -59,12 +59,12 @@ src/
     Tooltip.tsx            # Portal-rendered hover tooltip (@floating-ui/react); ContextMenu's styled sibling — for content hovers only, not icon-button labels (those stay on native title) — see docs/frontend.md and docs/decisions.md
     TruncatedText.tsx     # Text with a native `title` shown only when actually cut off; callers supply the truncation classes (bare `truncate` for free-text cells, `max-xl:truncate` for compact-only ones) — see docs/frontend.md
     Sidebar.tsx           # Icon rail below 1280px (`max-xl:`); left nav with app icon; "Lock" item at the bottom of the nav list (shared handleLock with tray/menu); a footer status strip below the nav list (not a nav item) toggles the Activity panel, showing "N tasks running"/"No background activity" from activeTaskCount()
-    ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, scheduler backups, stats, mirrors); opened via the Sidebar's status strip, open state owned by App.tsx — see docs/concurrency.md
+    ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, running/queued backups, stats, mirrors); opened via the Sidebar's status strip, open state owned by App.tsx — see docs/concurrency.md
   lib/
     types.ts              # Shared TS types (Repository, Snapshot, BackupPlan, etc.); isRemoteRepo() helper
     backends.ts           # detectBackend + credential hints for S3/B2/REST — see docs/restic.md
     invoke.ts             # Typed wrappers over tauri invoke()
-    activity.tsx          # ActivityProvider: indexing, scheduler backups, stats, mirrors via the task event bus — see docs/concurrency.md
+    activity.tsx          # ActivityProvider: indexing, the backup queue, stats, mirrors via backend events — see docs/concurrency.md
     format.ts             # formatBytes, formatSize, formatDate, formatDuration, dbSizeHint (Settings DB-size hint), etc.
     config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning; RESTIC_PATH_SAVED_EVENT
     utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths)
@@ -81,7 +81,7 @@ src/
     SearchPage.tsx        # Full-text file search within one snapshot; index state machine — see docs/frontend.md
     RepoSearchPage.tsx    # Full-text file search across every indexed snapshot in a repo; Index All batch — see docs/frontend.md
     DiffPage.tsx          # Diff viewer between two snapshots; client-side tree, restore from diff
-    BackupPlansPage.tsx   # List/run/delete/duplicate plans; filter box; per-plan "Last run" line (newest `backup_history` attempt, manual or scheduled); backup modal with progress; auto-applies retention — see docs/frontend.md
+    BackupPlansPage.tsx   # List/run/delete/duplicate plans; filter box; per-plan "Last run" line (newest `backup_history` attempt, manual or scheduled); backup modal (a view onto one queued run, closable any time) — see docs/frontend.md
     BackupPlanEditPage.tsx # Create/edit plan: sources (Paths | List files tabs, `--files-from`; both kept sorted), tags, excludes (Simple | Expert) + exclude pattern files (`--(i)exclude-file`), retention (+ `--keep-tag` exemptions), bandwidth limits, advanced options (pack size; Windows-only cloud-files/VSS flags), webhooks — see docs/frontend.md
     SchedulesPage.tsx     # List schedules; toggle/delete; read-only-repo warnings
     ScheduleEditPage.tsx  # Create/edit schedule (cron expr, backup plans); read-only-repo badges
@@ -94,7 +94,8 @@ src-tauri/
     tasks.rs              # Unified `task` event bus (TaskEvent, OperationCtx) — see docs/concurrency.md
     gpu_compat.rs         # NVIDIA+Wayland env workaround (gated) + AppImage fixups/`is_appimage` — see docs/decisions.md
     cache_warmer.rs       # Background sweep: snapshot refresh + auto-indexing + the ~5-minute orphan-cleanup tick — see docs/concurrency.md
-    scheduler.rs          # Background tick runs due schedules via execute_backup — see docs/concurrency.md and docs/decisions.md
+    scheduler.rs          # The backup lane's runner: queued manual runs and due schedules, backup then retention — see docs/concurrency.md and docs/decisions.md
+    backup_queue.rs       # One queue for manual and scheduled backups (pure `QueueState`, unit-tested) — see docs/concurrency.md
     commands/
       mod.rs                # get_restic_path(); restic_spawn_error (unit-tested); NoConsole trait for Finder-launched PATH
       auth.rs               # Setup/unlock/lock master password; auto-unlock — see docs/data.md
@@ -173,7 +174,8 @@ race fixes): **docs/concurrency.md**.
 Retain always: `RepoLocks` (`repo_locks.rs`) is an in-memory per-repo-**path** shared/exclusive
 lock registry — shared-lock ops (`ReadGuard`) never block; exclusive-lock ops (`WriteGuard`) poll
 until zero readers, **with no timeout or force-claim** (a 15s force-claim was tried and caused a
-confirmed regression — don't reintroduce one). Readers deliberately never wait for writers; **do
+confirmed regression — don't reintroduce one; `write_blocking_unless` only lets the *user* abandon a
+backup's retention wait). Readers deliberately never wait for writers; **do
 not "complete" the registry by making them** — that would let a slow exclusive op on a large/remote
 repo hang every snapshot listing and stats call, a worse regression than the rare collision this
 registry exists to prevent. `RepoLocks` only coordinates this app's own operations, not an external
@@ -185,7 +187,7 @@ Full detail (eight stateful frontend consumers, why `operationId` not `repoId`, 
 per-run registries): **docs/concurrency.md**.
 
 Retain always: `tasks.rs` defines a uniform `task` event (`TaskEvent`) layered **on top of**,
-never instead of, existing detailed feeds (`backup:progress`, etc.). Envelope: `operationId`
+never instead of, existing detailed feeds (`restore:progress`, etc.; backup progress travels only on this bus). Envelope: `operationId`
 (unique per operation instance — the correlation key, since `repoId` alone can't distinguish
 concurrent operations), `kind`, `phase` (`pending`|`started`|`progress`|`cancelling`|`cancelled`|
 `finished`|`failed`), `repoId`, `targetId`, `origin`, `progress`, `error`, `at` (plus `retentionSkipped`, set only on a finished `backup`). Every
@@ -232,9 +234,16 @@ proposing a change — several are pinned by a named test or reference a confirm
   **Retention is skipped only when a source path is missing** — never merely because files were
   unreadable, or a chronically-warning plan (e.g. `/etc` as non-root) would never prune. The backend
   decides this once (`BackupOutcome::retention_skipped`, also carried on the finished `backup` task
-  event as `retentionSkipped`); the scheduler, BackupPlansPage and the Activity panel all read the
+  event as `retentionSkipped`); the queue runner and the run's result read the
   flag rather than re-deriving it. Don't re-add a notification-only "warnings" path or make warning
   runs apply/skip retention differently — see docs/decisions.md
+- All backups, manual and scheduled, share **one lane held through retention** (issue #60): manual
+  runs jump ahead of scheduled ones but never stop the running backup; lock and quit cancel and log
+  the waiting ones. Retention waiting on a busy repo stalls the lane on purpose ("Skip retention"
+  is the escape, no timeout). A Stop that lands after restic has already saved the snapshot still
+  skips retention, and a scheduled plan is skipped only if a successful run of it from another
+  source, with no missing source, **started** after the schedule came due. Don't add parallel
+  backups or a generic task framework — see docs/decisions.md and docs/concurrency.md
 - Webhook delivery is fire-and-forget **by design, with silent failures**: all of a plan's
   endpoints are POSTed sequentially on one detached `spawn_blocking` thread, every result
   discarded (`let _ =`), no retry/log/notification — a dead webhook must never fail or delay
@@ -266,7 +275,6 @@ proposing a change — several are pinned by a named test or reference a confirm
   clears it) and is skipped for read-only repos — see docs/decisions.md
 - `"rest:"` stays listed in `REMOTE_PREFIXES` even though a dedicated `detect_kind` arm exists
 - Sync `#[tauri::command]`s are not wrapped in `spawn_blocking` (Tauri already offloads them)
-- `scheduler.rs` calls sync `apply_retention` directly, not via `spawn_blocking`
 - `list_snapshots`, `get_snapshot_index_status`, `get_repo_stats` don't emit on the `task` bus
 - `get_repo_stats` is cache-only and must never fall through to a live `restic stats` call
 - `browse_cache_files.parent_path` duplicates a prefix of `path` on purpose (index speed)
@@ -564,7 +572,7 @@ git push origin v0.0.X
 ## Testing
 
 - Frontend tests use **Vitest**; test files live alongside source as `src/lib/*.test.ts`.
-- Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,repo,repo_locks,rest_probe,schedule,snapshot,tls,transfer,webhook}.rs`.
+- Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `backup_queue.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,repo,repo_locks,rest_probe,schedule,snapshot,tls,transfer,webhook}.rs`.
 - Layout tests live in `tests/layout/` (`run.mjs` + `mock.js` + `pages.html`/`modals.html`): the real production
   build in headless Chrome with the Tauri IPC mocked and long-name data, failing on horizontal scroll, clipped
   controls, wrapped short text or a modal escaping its dialog — see docs/frontend.md ("Layout tests"). Needs a

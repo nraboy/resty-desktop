@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
 
-use super::cache::{AppDb, BackupHandle, BackupPlan, CopyHandle, ExcludeFile, FullRepository, MasterKey, MirrorEntry, MirrorHandle, RetentionPolicy};
+use crate::backup_queue::{
+    pending_ctx, BackupQueue, Cancelled, QueueSnapshot, RunControl, RunInfo, RunResult,
+    RUN_FINISHED_EVENT,
+};
+use super::cache::{AppDb, BackupPlan, CopyHandle, ExcludeFile, FullRepository, MasterKey, MirrorEntry, MirrorHandle, RetentionPolicy};
 use super::repo::{
     explain_lock_failure, is_lock_error, lock_retry_step, run_restic_blocking, run_restic_with_path,
     unlock_quietly, LockRetry, LOCK_RETRIES,
@@ -50,21 +54,6 @@ impl Drop for MirrorDeregisterGuard {
 /// registration are atomic; this function only expresses the per-entry comparison.
 fn mirror_pair_matches(entry: &MirrorEntry, src_id: &str, dest_id: &str) -> bool {
     entry.src_id == src_id && entry.dest_id == dest_id
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupProgress {
-    pub repo_id: String,
-    pub plan_id: Option<String>,
-    pub percent_done: f64,
-    pub files_done: u64,
-    pub total_files: u64,
-    pub bytes_done: u64,
-    pub total_bytes: u64,
-    pub seconds_elapsed: u64,
-    pub seconds_remaining: Option<u64>,
-    pub current_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -672,8 +661,8 @@ pub struct BackupOutcome {
     pub warnings: Vec<BackupWarning>,
     /// Decided once, here: retention must not run after a backup that skipped a whole source
     /// path (its snapshot is missing data the older ones have, so `keep-*` would prune the
-    /// complete ones). Unreadable *files* alone do not set this. The scheduler, the manual
-    /// backup modal and the Activity panel all read this flag rather than re-deriving it.
+    /// complete ones). Unreadable *files* alone do not set this. The queue runner and the
+    /// backup modal read this flag rather than re-deriving it.
     /// Also true, permanently, for an append-only repo (`retention_skip_reason`): the server
     /// would refuse the `forget`, so retention never runs there.
     pub retention_skipped: bool,
@@ -864,106 +853,93 @@ fn summary_snapshot_id(summary_line: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Records a run that was cancelled while still waiting in the backup queue (app locked or
+/// quit), so it shows in Logs instead of just never happening.
+pub(crate) fn log_cancelled_before_start(app: &tauri::AppHandle, db: &AppDb, repo_id: &str, plan_id: &str) {
+    let _ = db.log_backup(
+        &new_operation_id(), repo_id, Some(plan_id), None, unix_now(), 0.0, 0, 0, 0,
+        Some(CANCELLED_BACKUP_ERROR), None,
+    );
+    let _ = app.emit("backup:history-updated", ());
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// A backup refused before restic ever ran: reported through the same task-bus, history,
+/// notification and webhook path as a restic-level failure, so it is never silent.
+fn fail_before_start(
+    app: &tauri::AppHandle,
+    db: &AppDb,
+    task_ctx: OperationCtx<tauri::AppHandle>,
+    repo_id: &str,
+    plan_id: Option<&str>,
+    error: String,
+) -> String {
+    task_ctx.failed(error.clone());
+    let started_at = unix_now();
+    let _ = db.log_backup(
+        &new_operation_id(), repo_id, plan_id, None, started_at, 0.0, 0, 0, 0, Some(error.as_str()), None,
+    );
+    let _ = app.emit("backup:history-updated", ());
+    super::notify::notify(app, db, super::notify::NotifyCategory::Failures, "Backup failed", &error);
+    // The repo's *name*, never its path — see the note in execute_backup.
+    let repo_display = db.get_repo_name(repo_id).unwrap_or_else(|_| repo_id.to_string());
+    super::webhook::fire_webhooks(db, plan_id, super::webhook::WebhookEvent {
+        stage: super::cache::WebhookStage::Failed,
+        repo_name: &repo_display,
+        duration_secs: Some(0.0),
+        files_new: None,
+        files_changed: None,
+        bytes_added: None,
+        snapshot_id: None,
+        error: Some(&error),
+        started_at: Some(started_at),
+        warning_count: None,
+        missing_source_count: None,
+    });
+    error
+}
+
+/// Runs one `restic backup`. Only the backup queue's runner calls this, which is what keeps
+/// backups to one at a time; `control` and `task_ctx` belong to this run alone.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_backup(
     app: &tauri::AppHandle,
     db: &AppDb,
     master_key: &MasterKey,
-    backup_handle: &BackupHandle,
+    control: &RunControl,
     repo_locks: &RepoLocks,
     repo_id: &str,
     plan_id: Option<&str>,
     paths: Vec<String>,
     tags: Vec<String>,
     opts: BackupOptions,
-    origin: TaskOrigin,
+    task_ctx: OperationCtx<tauri::AppHandle>,
 ) -> Result<BackupOutcome, String> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    // Serialize backups: only one may run at a time. A second concurrent attempt
-    // (e.g. a scheduler tick firing while a manual backup runs) would otherwise
-    // overwrite the shared `child`/`cancelled` state on the BackupHandle.
-    if backup_handle
-        .busy
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err("A backup is already in progress".to_string());
+    let repo = match master_key.get().and_then(|key| db.get_full_repo(repo_id, &key)) {
+        Ok(repo) => repo,
+        Err(e) => return Err(fail_before_start(app, db, task_ctx, repo_id, plan_id, e)),
+    };
+    if let Err(e) = super::repo::ensure_writable(&repo) {
+        return Err(fail_before_start(app, db, task_ctx, repo_id, plan_id, e));
     }
-    // Released on every exit path — including `?` early returns, panics, and
-    // future cancellation — so `busy` never gets stuck set.
-    struct BusyGuard<'a>(&'a AtomicBool);
-    impl Drop for BusyGuard<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::SeqCst);
-        }
-    }
-    let _busy = BusyGuard(&backup_handle.busy);
-
-    let key = master_key.get()?;
-    let repo = db.get_full_repo(repo_id, &key)?;
-
-    let task_ctx = OperationCtx::new(
-        app.clone(),
-        TaskKind::Backup,
-        repo_id,
-        plan_id.map(str::to_string),
-        origin,
-        Some(backup_handle.current_task.clone()),
-    );
     let task_progress = task_ctx.progress_emitter();
-
-    // Created before this check (rather than using `?` straight off get_full_repo) so a
-    // read-only rejection is reported through the same task-bus + backup_history +
-    // notification path as a restic-level failure (see the Err branch far below) —
-    // otherwise a scheduled run against a read-only repo would fail with no task event,
-    // no Recent Logs entry, and no notification, and scheduler.rs's `.is_ok()` check
-    // would just silently skip it. Same fix shape as fetch_and_cache_stats (repo.rs) and
-    // apply_retention already use for the identical early-return gap.
 
     // Deliberately the repo's *name*, not `repo.path` — a REST repo's path can carry inline
     // userinfo credentials (`rest:https://user:PASS@host/repo`), which must never land in an
     // OS notification or webhook payload. Falls back to repo_id (opaque, never secret) if
-    // the lookup fails. Computed before the read-only check below so that early-failure
-    // path can use it too.
+    // the lookup fails.
     let repo_display = db.get_repo_name(repo_id).unwrap_or_else(|_| repo_id.to_string());
 
-    // Computed before the read-only check and the Started webhook below so every fire
-    // site and history row shares one backup-start timestamp — including the started
-    // event itself, where `{startedAt}` is otherwise always 0.
-    let started_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    if let Err(e) = super::repo::ensure_writable(&repo) {
-        task_ctx.failed(e.clone());
-        use rand::Rng;
-        let history_id: String = rand::thread_rng()
-            .sample_iter(&rand::distributions::Alphanumeric)
-            .take(16)
-            .map(char::from)
-            .collect();
-        let _ = db.log_backup(
-            &history_id, repo_id, plan_id, None, started_at, 0.0, 0, 0, 0, Some(e.as_str()), None,
-        );
-        let _ = app.emit("backup:history-updated", ());
-        super::notify::notify(app, db, super::notify::NotifyCategory::Failures, "Backup failed", &e);
-        super::webhook::fire_webhooks(db, plan_id, super::webhook::WebhookEvent {
-            stage: super::cache::WebhookStage::Failed,
-            repo_name: &repo_display,
-            duration_secs: Some(0.0),
-            files_new: None,
-            files_changed: None,
-            bytes_added: None,
-            snapshot_id: None,
-            error: Some(&e),
-            started_at: Some(started_at),
-            warning_count: None,
-            missing_source_count: None,
-        });
-        return Err(e);
-    }
+    // Computed before the Started webhook below so every fire site and history row shares one
+    // backup-start timestamp — including the started event itself, where `{startedAt}` is
+    // otherwise always 0.
+    let started_at = unix_now();
 
     let restic_path = super::get_restic_path(db);
     let compression = db.get_setting("compression", "auto").unwrap_or_else(|_| "auto".to_string());
@@ -1000,7 +976,6 @@ pub async fn execute_backup(
 
     let started = std::time::Instant::now();
 
-    let app_inner = app.clone();
     // Clone the whole repo (not path/password field-by-field) so backend credentials
     // ride along automatically — see repo::unlock_quietly's doc comment for why a
     // hand-rebuilt FullRepository literal is the wrong pattern here.
@@ -1011,8 +986,6 @@ pub async fn execute_backup(
     let compression_inner = compression.clone();
     let paths_inner = paths.clone();
     let files_from_inner = opts.files_from.clone();
-    let repo_id_inner = repo_id.to_string();
-    let plan_id_inner = plan_id.map(|s| s.to_string());
     let task_progress_inner = task_progress.clone();
 
     // `backup` takes restic's shared lock — register as a reader so an exclusive
@@ -1021,9 +994,9 @@ pub async fn execute_backup(
     // lifetime, not just this setup.
     let _rg = repo_locks.read(&repo.path);
 
-    backup_handle.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
-    let child_arc = std::sync::Arc::clone(&backup_handle.child);
-    let cancelled_arc = std::sync::Arc::clone(&backup_handle.cancelled);
+    // Never reset here: a Stop that arrived before this point must still stop the run.
+    let child_arc = std::sync::Arc::clone(&control.child);
+    let cancelled_arc = std::sync::Arc::clone(&control.cancelled);
 
     let result: Result<BackupOutcome, String> = tauri::async_runtime::spawn_blocking(move || {
         use std::io::{BufRead, BufReader};
@@ -1043,6 +1016,9 @@ pub async fn execute_backup(
             super::repo::apply_backend_env(&mut cmd, &repo_for_spawn.credentials);
             super::repo::apply_repo_password(&mut cmd, &repo_for_spawn.password);
             super::repo::apply_tls_flags(&mut cmd, &repo_for_spawn);
+            if cancelled_arc.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("cancelled".to_string());
+            }
             let mut child = cmd
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -1079,8 +1055,15 @@ pub async fn execute_backup(
 
             let stdout = child.stdout.take().ok_or("failed to capture restic stdout")?;
 
-            // Store child so cancel_backup can reach it.
-            *child_arc.lock().map_err(|e| e.to_string())? = Some(child);
+            // Store child so cancel_backup can reach it. A Stop between the check above and this
+            // store found no child to kill, so look at the flag again.
+            {
+                let mut slot = child_arc.lock().map_err(|e| e.to_string())?;
+                let child = slot.insert(child);
+                if cancelled_arc.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = child.kill();
+                }
+            }
 
             let reader = BufReader::new(stdout);
             let mut summary_line: Option<String> = None;
@@ -1097,32 +1080,21 @@ pub async fn execute_backup(
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                     match v["message_type"].as_str() {
                         Some("status") => {
-                            let progress = BackupProgress {
-                                repo_id: repo_id_inner.clone(),
-                                plan_id: plan_id_inner.clone(),
-                                percent_done: v["percent_done"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
-                                files_done: v["files_done"].as_u64().unwrap_or(0),
-                                total_files: v["total_files"].as_u64().unwrap_or(0),
-                                bytes_done: v["bytes_done"].as_u64().unwrap_or(0),
-                                total_bytes: v["total_bytes"].as_u64().unwrap_or(0),
-                                seconds_elapsed: v["seconds_elapsed"].as_u64().unwrap_or(0),
-                                seconds_remaining: v["seconds_remaining"].as_u64(),
-                                current_files: v["current_files"]
-                                    .as_array()
-                                    .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
-                                    .unwrap_or_default(),
-                            };
-                            let _ = app_inner.emit("backup:progress", &progress);
                             task_progress_inner.emit(TaskProgress {
-                                percent_done: Some(progress.percent_done),
-                                items_done: Some(progress.files_done),
-                                items_total: Some(progress.total_files),
-                                bytes_done: Some(progress.bytes_done),
-                                bytes_total: Some(progress.total_bytes),
+                                percent_done: Some(v["percent_done"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0)),
+                                items_done: Some(v["files_done"].as_u64().unwrap_or(0)),
+                                items_total: Some(v["total_files"].as_u64().unwrap_or(0)),
+                                bytes_done: Some(v["bytes_done"].as_u64().unwrap_or(0)),
+                                bytes_total: Some(v["total_bytes"].as_u64().unwrap_or(0)),
                                 label: None,
-                                seconds_elapsed: Some(progress.seconds_elapsed),
-                                seconds_remaining: progress.seconds_remaining,
-                                current_files: Some(progress.current_files.clone()),
+                                seconds_elapsed: Some(v["seconds_elapsed"].as_u64().unwrap_or(0)),
+                                seconds_remaining: v["seconds_remaining"].as_u64(),
+                                current_files: Some(
+                                    v["current_files"]
+                                        .as_array()
+                                        .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
+                                        .unwrap_or_default(),
+                                ),
                                 repo_id: None,
                             });
                         }
@@ -1227,14 +1199,14 @@ pub async fn execute_backup(
     // below: report `Finished` even if `cancelled` got set in the same race.
     match &result {
         Ok(o) => task_ctx.finished_backup(o.retention_skipped),
-        Err(_) if backup_handle.cancelled.load(std::sync::atomic::Ordering::SeqCst) => task_ctx.cancelled(),
+        Err(_) if control.cancelled.load(std::sync::atomic::Ordering::SeqCst) => task_ctx.cancelled(),
         Err(e) => task_ctx.failed(e.clone()),
     }
 
     // Only unlock on a genuine cancel-kill: since a raced success now wins over the
     // cancelled flag (see the reordering above), `cancelled` can be true even when
     // `result` is `Ok` — that repo was never left locked, so skip the needless unlock.
-    if result.is_err() && backup_handle.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+    if result.is_err() && control.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
         // Deliberately fire-and-forget: unlock is a best-effort cleanup, not something
         // the caller needs to await (see the "restic unlock calls are exempt" note in
         // CLAUDE.md's Concurrency section).
@@ -1295,9 +1267,7 @@ pub async fn execute_backup(
                 history_warnings.as_ref(),
             );
             // Fires for every backup (manual or scheduled) — the Activity panel's Recent
-            // Logs section listens for this to refresh; the scheduler-only `task` bus
-            // lifecycle (origin: "scheduler", see activity.tsx's reduceSchedulerBackup)
-            // doesn't cover manual runs, so this stays the one signal both share.
+            // Logs section and BackupPlansPage's "Last run" line listen for this to refresh.
             let _ = app.emit("backup:history-updated", ());
 
             if has_warnings {
@@ -1335,7 +1305,7 @@ pub async fn execute_backup(
             // A genuine cancellation is not a failure — log/notify it distinctly instead of
             // the raw internal "cancelled" control-flow string, which would otherwise always
             // log/notify as "Backup failed" regardless of was_cancelled.
-            let was_cancelled = backup_handle.cancelled.load(std::sync::atomic::Ordering::SeqCst);
+            let was_cancelled = control.cancelled.load(std::sync::atomic::Ordering::SeqCst);
             let log_error = if was_cancelled { CANCELLED_BACKUP_ERROR.to_string() } else { err.clone() };
             let _ = db.log_backup(
                 &history_id, repo_id, plan_id, None,
@@ -1372,33 +1342,57 @@ pub async fn execute_backup(
     }
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn run_backup(
+/// Queues a plan's backup and returns the run's `operationId` straight away. A plan that is
+/// already waiting or transferring returns that run's id instead (see
+/// `QueueState::enqueue_manual`).
+// `(async)`: a plain sync command runs on the main thread, and this one waits on the AppDb mutex.
+#[tauri::command(async)]
+pub fn run_backup(
     app: tauri::AppHandle,
     db: State<'_, AppDb>,
     master_key: State<'_, MasterKey>,
-    backup_handle: State<'_, BackupHandle>,
-    repo_locks: State<'_, RepoLocks>,
-    repo_id: String,
-    plan_id: Option<String>,
-    paths: Vec<String>,
-    tags: Vec<String>,
-    options: BackupOptions,
-) -> Result<BackupOutcome, String> {
-    execute_backup(&app, &db, &master_key, &backup_handle, &repo_locks, &repo_id, plan_id.as_deref(), paths, tags, options, TaskOrigin::Manual).await
+    queue: State<'_, BackupQueue>,
+    plan_id: String,
+) -> Result<String, String> {
+    master_key.get()?;
+    let plan = db
+        .get_plans_for_ids(&[plan_id])?
+        .pop()
+        .ok_or("Backup plan not found")?;
+    let info = RunInfo::new(&plan, TaskOrigin::Manual, None);
+    let operation_id = queue.lock().enqueue_manual(info, pending_ctx(&app));
+    queue.publish(&app);
+    queue.wake.notify_one();
+    Ok(operation_id)
+}
+
+/// Removes a waiting run, or stops the running one. During retention this only abandons a wait
+/// for the repository; a `forget` already running is never killed.
+#[tauri::command(async)]
+pub fn cancel_backup(app: tauri::AppHandle, queue: State<'_, BackupQueue>, operation_id: String) {
+    let hit = queue.lock().cancel(&operation_id);
+    match hit {
+        Cancelled::Queued(entry) => {
+            entry.ctx.cancelled();
+            let _ = app.emit(RUN_FINISHED_EVENT, RunResult::cancelled(&entry.info));
+        }
+        Cancelled::Running(control) => {
+            emit_cancelling(&app, &control.current_task);
+            control.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut guard) = control.child.lock() {
+                if let Some(child) = guard.as_mut() {
+                    let _ = child.kill();
+                }
+            }
+        }
+        Cancelled::NotFound => {}
+    }
+    queue.publish(&app);
 }
 
 #[tauri::command]
-pub async fn cancel_backup(app: tauri::AppHandle, backup_handle: State<'_, BackupHandle>) -> Result<(), String> {
-    emit_cancelling(&app, &backup_handle.current_task);
-    backup_handle.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Ok(mut guard) = backup_handle.child.lock() {
-        if let Some(ref mut child) = *guard {
-            let _ = child.kill();
-        }
-    }
-    Ok(())
+pub fn get_backup_queue(queue: State<'_, BackupQueue>) -> QueueSnapshot {
+    queue.lock().snapshot()
 }
 
 #[tauri::command]
@@ -1993,6 +1987,16 @@ pub(crate) fn has_effective_retention(r: &RetentionPolicy) -> bool {
         .any(|n| n.unwrap_or(0) > 0)
 }
 
+/// Lets the backup queue show that retention is waiting for the repository, and lets the user
+/// give up on that wait — see `RepoLocks::write_blocking_unless`.
+pub struct RetentionWait<'a> {
+    pub abort: &'a std::sync::atomic::AtomicBool,
+    pub on_wait: &'a dyn Fn(bool),
+}
+
+pub(crate) const RETENTION_ABANDONED_ERROR: &str =
+    "Skipped on request while the repository was busy";
+
 #[allow(clippy::too_many_arguments)]
 pub fn apply_retention(
     app: &tauri::AppHandle,
@@ -2008,15 +2012,13 @@ pub fn apply_retention(
     // through the same origin the triggering execute_backup call used (see
     // execute_backup's `origin` param).
     origin: TaskOrigin,
+    // `None` waits for the repository unconditionally.
+    wait: Option<&RetentionWait>,
 ) -> Result<String, String> {
     // OperationCtx is created before the fallible key/repo lookups below (with each
     // explicitly calling task_ctx.failed() instead of relying on `?`), same pattern as
     // fetch_and_cache_stats (repo.rs) — this is a scheduled backup's *retention* step,
-    // which the Activity panel's activeBackup row (activity.tsx's reduceSchedulerBackup)
-    // is already displaying while waiting specifically for this op's "started" event. If a
-    // lookup failed early via `?` and skipped OperationCtx entirely, that row would never
-    // receive a task event and get stuck showing stale "backup finished" state until some
-    // other scheduled backup happened to displace it.
+    // so a lookup that fails early via `?` would otherwise leave no event on the bus at all.
     let task_ctx = OperationCtx::new(
         app.clone(),
         TaskKind::Forget,
@@ -2079,7 +2081,16 @@ pub fn apply_retention(
     // `refreshSnapshots`); the retry below is for anything not routed through RepoLocks:
     // first it clears *stale* locks (a dead process's, e.g. issue #43), then it waits out a
     // live external restic/cron process.
-    let _wg = repo_locks.write_blocking(&repo.path);
+    let _wg = match wait {
+        None => repo_locks.write_blocking(&repo.path),
+        Some(w) => match repo_locks.write_blocking_unless(&repo.path, w.abort, w.on_wait) {
+            Some(guard) => guard,
+            None => {
+                task_ctx.failed(RETENTION_ABANDONED_ERROR);
+                return Err(RETENTION_ABANDONED_ERROR.to_string());
+            }
+        },
+    };
     let mut result = run_restic_with_path(&repo, args_refs.clone(), &restic_path);
     let mut retries = 0;
     loop {
@@ -2209,6 +2220,7 @@ pub async fn forget_by_plan(
             &retention,
             // forget_by_plan is the manual "Apply Retention" button (BackupPlansPage).
             TaskOrigin::Manual,
+            None,
         )
     })
     .await

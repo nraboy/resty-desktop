@@ -161,7 +161,7 @@ export interface BackupWarning {
   missingSource: boolean;
 }
 
-/** What `run_backup` resolves with for a backup that completed (restic exit 0 or 3). */
+/** What a completed backup (restic exit 0 or 3) reports, carried on its BackupRunResult. */
 export interface BackupOutcome {
   snapshotId?: string;
   warningCount: number;
@@ -189,17 +189,43 @@ export interface AppendOnlyProbe {
  *  neutrally rather than as an error. */
 export const CANCELLED_BACKUP_ERROR = "Cancelled";
 
-export interface BackupProgress {
+/** One run in the backup queue (backup_queue.rs). */
+export interface BackupRun {
+  operationId: string;
+  planId: string;
+  planName: string;
   repoId: string;
-  planId?: string;
-  percentDone: number;
-  filesDone: number;
-  totalFiles: number;
-  bytesDone: number;
-  totalBytes: number;
-  secondsElapsed: number;
-  secondsRemaining?: number;
-  currentFiles: string[];
+  origin: TaskOrigin;
+  scheduleId?: string | null;
+}
+
+export type BackupRunPhase = "backup" | "retention" | "waitingForRepo";
+
+export interface RunningBackupRun extends BackupRun {
+  phase: BackupRunPhase;
+  /** Unix seconds. */
+  startedAt: number;
+}
+
+export interface QueuedBackupRun extends BackupRun {
+  /** Ahead of every waiting scheduled run. */
+  priority: boolean;
+}
+
+export interface BackupQueueSnapshot {
+  revision: number;
+  running: RunningBackupRun | null;
+  queued: QueuedBackupRun[];
+}
+
+/** Emitted as `backup:run-finished` once for every run that leaves the queue. */
+export interface BackupRunResult {
+  operationId: string;
+  planId: string;
+  status: "completed" | "failed" | "cancelled";
+  outcome?: BackupOutcome | null;
+  error?: string | null;
+  retentionError?: string | null;
 }
 
 export interface RestoreProgress {
@@ -247,10 +273,9 @@ export const MIRROR_ALREADY_ACTIVE_ERROR = "MirrorAlreadyActive";
 // Unified operation lifecycle event bus (Tauri event name "task") — see
 // tasks.rs and CLAUDE.md's "Operation Event Bus" section. Emitted by every
 // covered restic operation alongside — not instead of — its existing detailed
-// feed (BackupProgress, RestoreProgress, etc). Several frontend consumers now
-// subscribe to this (see activity.tsx: stats refreshes, index lifecycle/batch
-// progress, and the scheduler-triggered backup row) via a uniform,
-// operationId-correlatable contract.
+// feed (RestoreProgress, etc). Several frontend consumers now subscribe to this
+// (see activity.tsx: stats refreshes, index lifecycle/batch progress, and backup
+// progress) via a uniform, operationId-correlatable contract.
 export type TaskKind =
   | "backup" | "restore" | "restorePath" | "copy" | "mirror" | "prune"
   | "forget" | "tag" | "check" | "diff" | "index" | "unlock" | "stats"
@@ -270,8 +295,7 @@ export interface TaskProgress {
   bytesDone?: number;
   bytesTotal?: number;
   label?: string;
-  // Per-kind detail, kept lossless vs the legacy *:progress events even though
-  // no consumer reads these yet — see tasks.rs's TaskProgress doc comment.
+  // Per-kind detail; the backup views read secondsRemaining and currentFiles.
   secondsElapsed?: number;
   secondsRemaining?: number;
   currentFiles?: string[];

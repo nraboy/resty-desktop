@@ -2,12 +2,12 @@
 //!
 //! Every restic-shelling operation (backup, restore, copy, mirror, prune, forget,
 //! check, diff, index, unlock, stats, ...) emits a `task` event through this module,
-//! alongside — not instead of — its existing detailed feed (e.g. `backup:progress`).
+//! alongside — not instead of — any detailed feed of its own (e.g. `restore:progress`).
 //! See CLAUDE.md's "Operation Event Bus" section for the full design rationale.
 //!
 //! The frontend's `ActivityProvider` (`src/lib/activity.tsx`) consumes it for eight
 //! stateful views so far — `stats`, `index`'s per-snapshot lifecycle, `index`'s
-//! batch-level progress, standalone manual snapshot indexes, the scheduler-backup row,
+//! batch-level progress, standalone manual snapshot indexes, backup progress,
 //! `prune`'s row, mirror's rows, and cleanup's row; every other kind still emits into the
 //! void, ready for a future consumer to build on its uniform, `operationId`-correlatable stream. See
 //! docs/concurrency.md for the full consumer list.
@@ -58,10 +58,10 @@ pub enum TaskPhase {
     /// and cancellable) but hasn't started its real work yet — emitted by "Index All"
     /// batches waiting their turn on `IndexHandle::batch_turn` (see browse.rs's
     /// `index_snapshots_batch`) and by mirror runs queued behind `MirrorHandle::turn`
-    /// (`new_pending_with_id`, snapshot.rs). Followed by `Started` once the operation
-    /// actually begins, or a cancel-path phase if it's stopped while still pending. Not
-    /// emitted by any reject-on-busy operation (backup, restore, prune, copy) — those
-    /// have no queued state to represent.
+    /// (`new_pending_with_id`, snapshot.rs), and by queued backups (backup_queue.rs).
+    /// Followed by `Started` once the operation actually begins, or a cancel-path phase
+    /// if it's stopped while still pending. Not emitted by any reject-on-busy operation
+    /// (restore, prune, copy) — those have no queued state to represent.
     Pending,
     Started,
     Progress,
@@ -95,11 +95,8 @@ pub struct TaskProgress {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     // The four fields below carry per-kind progress detail that the normalized
-    // fields above can't hold — kept optional so the bus stays lossless vs the
-    // legacy `*:progress` events (backup:progress, restore:progress — prune:progress
-    // was retired once its one remaining consumer, SettingsPage's "Prune All" modal,
-    // moved onto the `task` bus) even though no consumer reads them yet. See
-    // CLAUDE.md's Operation Event Bus section.
+    // fields above can't hold, all optional. The backup views read seconds_remaining
+    // and current_files from here. See CLAUDE.md's Operation Event Bus section.
     /// Backup and restore: elapsed time since the operation started.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds_elapsed: Option<u64>,
@@ -131,8 +128,8 @@ pub struct TaskEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Set only on a finished `Backup` (see `OperationCtx::finished_backup`): true when the
-    /// backup completed but retention must not follow, so a consumer waiting for the
-    /// post-backup `forget` op (the Activity panel) knows none is coming. Absent everywhere else.
+    /// backup completed but retention must not follow, so no post-backup `forget` op is
+    /// coming. Absent everywhere else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention_skipped: Option<bool>,
     pub at: i64,
@@ -153,7 +150,7 @@ pub struct TaskRef {
     pub origin: TaskOrigin,
 }
 
-/// Slot a cancellable handle (BackupHandle, RestoreHandle, CopyHandle, PruneHandle,
+/// Slot a cancellable handle (RunControl, RestoreHandle, CopyHandle, PruneHandle,
 /// CleanupHandle) carries so its `cancel_*` command can find the
 /// currently-running operation's identity. `None` when idle.
 pub type TaskSlot = Arc<Mutex<Option<TaskRef>>>;

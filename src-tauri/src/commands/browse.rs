@@ -777,7 +777,7 @@ pub async fn index_snapshot(
 /// exists so a frontend can check first and avoid the round-trip, but the backend
 /// enforces this regardless of what the frontend does or knows. An explicit `Err`
 /// (not a silent `Ok(())`) matches every other "already in progress" guard in this
-/// codebase (`BackupHandle`/`RestoreHandle`/`CopyHandle`/`MirrorHandle`/`PruneHandle`'s
+/// codebase (`RestoreHandle`/`CopyHandle`/`MirrorHandle`/`PruneHandle`'s
 /// busy flags) — the sentinel just lets a caller distinguish "nothing happened
 /// because one was already running" from a genuine failure, the way
 /// `CANCELLED_BACKUP_ERROR` (snapshot.rs) distinguishes a cancel from a real error.

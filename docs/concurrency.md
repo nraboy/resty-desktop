@@ -36,7 +36,7 @@ Wired into every shared-lock op (`execute_backup`, `restore_snapshot`, `restore_
 `list_files`, `run_full_index` — shared by `index_snapshot`/`index_snapshots_batch` **and** the
 `cache_warmer` auto-sweep — and `cache_warmer`'s own `refresh_all_snapshots` tick) and every exclusive-lock op (`delete_snapshot`, `tag_snapshot`,
 `prune_repo`/`prune_all_repos`, `apply_retention` — covering both callers: `forget_by_plan`
-and the scheduler tick). For a streaming op the guard is a local held across the
+and the backup queue's runner). For a streaming op the guard is a local held across the
 `spawn_blocking(...).await`, claimed for the whole child-process lifetime. `mirror_repo` is the one
 exception to "acquired in the outer command body": since it queues and returns its `operationId`
 immediately (see Restic Integration), its guards are acquired *inside* the detached `spawn`ed task,
@@ -73,11 +73,41 @@ pairing — it can't introduce a new failure, only leave one collision un-preven
 repo would then make snapshot listings and stats hang, a worse regression than the rare
 collision this registry exists to prevent.
 
+## The backup queue (issue #60)
+
+One lane for every backup, manual or scheduled. `backup_queue.rs` holds the bookkeeping (pure,
+unit-tested `QueueState`); `scheduler.rs` is the single runner. A run holds the lane through backup
+**and** retention, which is why `execute_backup` has no `busy` flag: the runner is its only caller.
+
+- **Pick order** whenever the lane frees: a queued manual run, else the remaining plans of the
+  schedule already started, else the most overdue due schedule. The running backup is never
+  preempted.
+- **Due schedules stay in the DB** until claimed, so they survive a quit. Claiming advances
+  `next_run_at` and expands the plans into the queue (name order, as the schedule editor lists
+  them). A failed `record_schedule_run` puts the schedule in `skip_claim` until the next minute
+  tick, or the runner would re-claim it in a loop.
+- **Merging:** a manual Run of a plan that is queued or still transferring returns that run's id;
+  one waiting as a scheduled run is moved into the manual lane. A scheduled plan is skipped when a
+  successful run from *another* source **started** since the schedule came due, with every source
+  path present (a schedule that overran its own next firing still runs it). A run already in
+  progress when the schedule came due doesn't count: it may have read files before they changed.
+- **Lock, reset and quit** cancel the waiting runs and log each as Cancelled
+  (`cancel_all_queued`); the running one finishes.
+- **Stop wins over retention:** a Stop that arrives after restic has already saved the snapshot
+  keeps the backup but skips retention (logged), so nothing is deleted after a Stop. Don't clear
+  the run's `cancelled` flag between backup and retention.
+- **Retention wait:** `apply_retention` takes `write_blocking_unless` here, so the user can "Skip
+  retention" while another operation holds the repository. Until then **every** queued backup
+  waits behind it. There is still no timeout or force-claim.
+- **Runner safety:** each run is its own spawned task, so a panic can't kill the runner. The wake
+  signal is a `Notify` with a stored permit (manual enqueue and the minute tick).
+- **Frontend contract:** `backup:queue` (whole snapshot with a `revision`, also readable via
+  `get_backup_queue`) and `backup:run-finished` (one `RunResult` per run that leaves the queue).
+
 ## Operation Event Bus
 
 `src-tauri/src/tasks.rs` defines a second, **uniform** event layer on top of the ad-hoc
-per-operation events described above (`backup:progress`, `restore:progress`,
-`scheduler:*`). Those events grew one at a time, so their payloads are
+per-operation events described above (`restore:progress` and the like). Those events grew one at a time, so their payloads are
 inconsistent — some carry no id at all, some only a display name, and roughly half the restic
 operations (`copy`, `mirror`, single-repo `prune`, `forget`/retention, `check`, `diff`,
 `restore_path`, `unlock`) emit nothing. The `task` event bus exists so every operation reports a
@@ -88,27 +118,26 @@ retrofitting every operation at that point.
 **Two layers, deliberately kept separate:**
 - **`task` (this bus)** — one Tauri event, uniform envelope, every covered operation. This is the
   coordination layer a future subscriber uses.
-- **Existing detailed feeds** (`backup:progress`, etc.) — unchanged, still power every shipped
-  modal and the Activity panel. Rich, per-kind detail (current file names, ETA) lives here, not in
-  the normalized `task` envelope.
+- **Existing detailed feeds** (`restore:progress`, etc.) — still power their modals. Backup's own
+  feed (`backup:progress`) is retired: its progress, current files and ETA are read from the
+  `task` envelope.
 
 **`retentionSkipped`** (optional, only on a *finished* `backup`, via `OperationCtx::finished_backup`):
 true when the backup completed but no post-backup `forget` will follow (a source path was missing — see
-docs/decisions.md). `task_ctx.finished` fires before `log_backup`, so the Activity panel can't learn this from
-history; `reduceSchedulerBackup` dismisses the scheduled-backup row immediately on it instead of waiting for a
-`forget` op that never starts. Absent (not `false`) on every other event, so their JSON is unchanged.
+docs/decisions.md). No frontend consumer reads it now that the backup queue reports each run's phase and result.
+Absent (not `false`) on every other event, so their JSON is unchanged.
 
 **Envelope** (`TaskEvent`, camelCase over the wire):
 `operationId` (unique per operation instance — see below), `kind` (`backup`|`restore`|
 `restorePath`|`copy`|`mirror`|`prune`|`forget`|`tag`|`check`|`diff`|`index`|`unlock`|`stats`|
 `testConnection`|`browse`|`cleanup`|`init` — `init` is reserved and not emitted yet), `phase`
 (`pending`|`started`|`progress`|`cancelling`|`cancelled`|`finished`|`failed` — `pending` means
-registered and cancellable but still waiting its turn: queued Index All batches and mirror runs,
-followed by `started`), `repoId`, `targetId`
+registered and cancellable but still waiting its turn: queued Index All batches, mirror runs and
+backups, followed by `started`), `repoId`, `targetId`
 (plan/snapshot/schedule id, when one applies), `origin` (`manual`|`scheduler`|`background`),
 `progress` (normalized `percentDone`/`itemsDone`/`itemsTotal`/`bytesDone`/`bytesTotal`/`label`,
-plus `secondsElapsed`/`secondsRemaining`/`currentFiles`/`repoId` — per-kind detail kept lossless
-vs the legacy `backup:progress`/`restore:progress` payloads even though no consumer reads it yet
+plus `secondsElapsed`/`secondsRemaining`/`currentFiles`/`repoId` — per-kind detail; the backup
+views read `secondsRemaining`/`currentFiles`
 (`currentFiles`/`secondsRemaining` are backup-only, `repoId` is prune-all's per-tick repo,
 distinct from the envelope's own `repoId` which is `""` for a multi-repo prune — as it is for
 `testConnection` and `cleanup`) — only on
@@ -136,7 +165,7 @@ used specifically so every one of their several early-return points still report
 for `AppHandle`) purely so `tasks.rs`'s tests can record emitted events without a real app.
 
 Cancellable operations (backup, restore, copy, prune, cleanup) carry a `current_task: TaskSlot`
-(`Arc<Mutex<Option<TaskRef>>>`) on their existing handle (`BackupHandle`, `RestoreHandle`, ...) —
+(`Arc<Mutex<Option<TaskRef>>>`) on their handle (`RunControl` per backup run, `RestoreHandle`, ...) —
 `OperationCtx::new` publishes its `TaskRef` (including the operation's `origin`, so
 `emit_cancelling` reports the operation's real origin rather than assuming every cancel is
 user-initiated) there on start and clears it on terminal; the matching `cancel_*` command calls
@@ -217,7 +246,7 @@ identically to a `Manual` one, including a working Stop button either way.
 
 **Frontend scope — eight stateful consumers so far (`stats`, `index`'s per-snapshot lifecycle,
 `index`'s batch-level progress, standalone manual snapshot indexes' `activeSnapshotIndexes`, the
-scheduler-backup `activeBackup` row, `prune`'s `activePrune` row, mirror's `activeMirrors`, and
+backup progress, `prune`'s `activePrune` row, mirror's `activeMirrors`, and
 cleanup's `activeCleanup` row); everything else still emits into the void.**
 `src/lib/types.ts`
 mirrors the envelope (`TaskEvent`, `TaskKind`, `TaskPhase`,
@@ -271,7 +300,7 @@ separately resolves display names via a single `listRepos()` call covering the w
 currently-active batches' repoIds (`indexBatchRepoNames`, re-fetched whenever that set changes) —
 the same by-id lookup `loadUpcoming` does for plan names, just async since a batch can start at any
 time; falls back to a repo-less label per batch if the lookup fails or that repo was deleted
-mid-batch. This was deliberately the *first* exception to "restore/copy/manual backup already have
+mid-batch. This was deliberately the *first* exception to "restore/copy already have
 their own progress modals and are intentionally excluded" (see `ActivityPanel.tsx`'s header
 comment) — prune and mirror have since followed the same pattern, see their own paragraphs below.
 "Index All"'s modal — `RepoSearchPage`, and independently `RepositoriesPage`'s
@@ -284,32 +313,11 @@ already-running batch for the same repo instead of rejecting/duplicating). The e
 listeners (`SnapshotsPage`/`SearchPage`/`RepoSearchPage`) already guard on `targetId` being set, so they
 transparently ignore every batch-level op with no changes required.
 
-`activeBackup` (the scheduler-triggered backup row in Active Tasks) is the fourth consumer, and the
-first case of a **legacy event family fully retired** for a multi-op lifecycle rather than a
-single event (`index:done` was one event; this replaced four: `scheduler:backup-started`,
-the guarded `backup:progress`, `scheduler:retention-started`, `scheduler:backup-finished`).
-`reduceSchedulerBackup` (`activity.tsx`) filters `task` to `origin: "scheduler"` and stitches two
-separate ops into one continuous row across a plan's full run: `kind: "backup"` (started/progress/
-finished, `targetId` = plan id) for the transfer phase, then `kind: "forget"` (started/finished,
-same `targetId`, matched only once the backup op has reached `finished`) for retention — the same
-two ops `execute_backup`/`apply_retention` already emit via their own `OperationCtx`s (see
-scheduler.rs), just filtered and correlated on the frontend rather than the backend re-emitting a
-combined signal. A plan with no retention configured never gets a `forget` op (`scheduler.rs` only
-calls `apply_retention` when `has_effective_retention` holds and the backup didn't set `retentionSkipped`), so the reducer alone can't decide
-when to dismiss that case — it leaves the row sitting with a `backupFinished: true` marker, and a
-separate provider effect (keyed on the run and re-checked when `backupFinished` flips) resolves the
-plan via `listBackupPlans()` and clears the row once it confirms no retention is coming. That same
-lookup also resolves the row's display name — the bus carries only the plan id, not a display name,
-same as `indexBatchRepoNames` above — so the row shows plan name only (the legacy events additionally
-carried a schedule name that the bus has no equivalent for). This same fix-the-early-return-gap
-pattern used by `fetch_and_cache_stats` above was needed in `apply_retention` too, for the identical
-reason: it originally did `master_key.get()?`/`db.get_full_repo(...)?` before creating its
-`OperationCtx`, so a failure there (e.g. the plan's repo deleted in the narrow window between backup
-and retention) skipped emitting any `forget` event at all — with the legacy `scheduler:backup-finished`
-retired, nothing else would have cleared the row, leaving it stuck until some unrelated later
-scheduled backup happened to displace it. `apply_retention` now creates its `OperationCtx` first and
-calls `task_ctx.failed(e)` explicitly on both lookups, closing that gap the same way `repo.rs` already
-had for stats.
+Backups are the fourth consumer, and the one that does **not** rebuild its state from `task` events
+— see "The backup queue" below. The bus supplies only transfer progress (`kind: "backup"`,
+`phase: "progress"`), matched to the running run by `operationId`. `apply_retention` still creates
+its `OperationCtx` before the key/repo lookups and calls `task_ctx.failed(e)` explicitly, so a
+failure there is never missing from the bus.
 
 `activePrune` (the "Pruning repositories" row in Active Tasks) is the fifth consumer, and —
 like `index`'s batch-level progress — reads real `progress` off the bus rather than treating it
@@ -377,12 +385,9 @@ envelope with a result payload. That ordering (cache write before `finished`) is
 it makes "task says finished" provably imply "cache read will see the new value," not just
 usually true.
 
-`backup`/`forget` are now consumed too, but only partially — `reduceSchedulerBackup` filters to
-`origin: "scheduler"`, so manual backups and manual retention (`forget_by_plan`) still emit
-into the void for Activity-panel purposes; they
-already have their own progress modals per the "Restore/copy/manual backup" exclusion above (`mirror`
-is no longer part of that list — see its consumer paragraph above). For every other kind (`restore`,
-`copy`, …) **no stateful frontend code subscribes to `task`** at all yet — that remains deliberate,
+`backup` progress is consumed for both origins; `forget` is not consumed at all (the backup queue
+reports the retention phase, and manual "Apply Retention" has its own modal). For every other kind
+(`restore`, `copy`, …) **no stateful frontend code subscribes to `task`** at all yet — that remains deliberate,
 not an oversight: a live consumer wired before
 there's an actual feature needing it risks the same fate as an earlier, scrapped attempt at this
 pattern (over-eager re-renders, a shape that rots before it's ever exercised). `App.tsx`'s dev-only

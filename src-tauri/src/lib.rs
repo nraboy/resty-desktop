@@ -1,3 +1,4 @@
+mod backup_queue;
 mod cache_warmer;
 mod commands;
 mod gpu_compat;
@@ -458,7 +459,7 @@ pub fn run() {
             app.manage(cache::MasterKey::new());
             app.manage(cache::CopyHandle::new());
             app.manage(cache::MirrorHandle::new());
-            app.manage(cache::BackupHandle::new());
+            app.manage(backup_queue::BackupQueue::new());
             app.manage(cache::PruneHandle::new());
             app.manage(cache::CleanupHandle::new());
             app.manage(cache::RestoreHandle::new());
@@ -636,6 +637,7 @@ pub fn run() {
             snapshot::mirror_repo,
             snapshot::cancel_mirror,
             snapshot::cancel_backup,
+            snapshot::get_backup_queue,
             snapshot::diff_snapshots,
             // browse
             browse::list_files,
@@ -686,16 +688,13 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error building tauri application")
-        .run(|app_handle, event| {
+        .run(|app_handle, event| match event {
             // macOS dock click while window is hidden — restore window and dock presence
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
-                if !has_visible_windows {
-                    show_window(app_handle);
-                }
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app_handle, event);
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => show_window(app_handle),
+            // Backups still waiting in the queue are recorded as cancelled, not just dropped.
+            tauri::RunEvent::Exit => scheduler::cancel_all_queued(app_handle),
+            _ => {}
         });
 }
 

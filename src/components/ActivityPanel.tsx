@@ -1,8 +1,8 @@
 // Right-side activity overlay surfacing background activity the user has no other
-// visibility into: auto-indexing progress, scheduler-triggered backups, in-flight repo
+// visibility into: auto-indexing progress, backups (manual and scheduled), in-flight repo
 // stats refreshes, the manual "Index All" batch, "Prune All Repositories", and mirror runs
 // (ACTIVE TASKS), the next couple of due schedules (UPCOMING TASKS), and the last couple of
-// backup runs (RECENT LOGS). Restore/copy/manual backup still have their own blocking progress
+// backup runs (RECENT LOGS). Restore/copy still have their own blocking progress
 // modals and are intentionally excluded — see src/lib/activity.tsx. "Index All", prune-all, and
 // mirror are the exceptions: their modals (RepoSearchPage; SettingsPage's "Prune All
 // Repositories"; RepositoriesPage's "Mirror Repository") are explicitly dismissible while the
@@ -26,9 +26,8 @@
 // Only one batch actually runs at a time (IndexHandle::batch_turn) — the rest sit in the
 // "Up Next" section below Active Tasks with status "queued" until they're promoted to
 // "running" (a "started" task event); Stop works immediately on a queued batch too, it
-// doesn't wait for its turn. The scheduler-backup row (activeBackup) is a bus consumer too —
-// see activity.tsx's reduceSchedulerBackup — and shows plan name only (the bus carries no
-// schedule name, unlike the legacy scheduler:* events it replaced). Mirror rows (activeMirrors)
+// doesn't wait for its turn. Backup rows come from the backend's queue snapshot (backupQueue):
+// the running one here, waiting ones under "Up Next". Mirror rows (activeMirrors)
 // are the newest consumer, modeled directly on "Index All": multiple mirrors can be queued at
 // once (each with its own cancel flag on MirrorHandle::mirrors, cache.rs), so — like index
 // batches — only one actually runs at a time and the rest sit in "Up Next" with status "queued"
@@ -95,7 +94,7 @@ interface ActivityPanelProps {
 
 export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
   const {
-    indexing, activeBackup, activePrune, activeCleanup, upcoming, recentLogs, statsRefreshing,
+    indexing, backupQueue, backupProgress, activePrune, activeCleanup, upcoming, recentLogs, statsRefreshing,
     activeIndexBatches, activeSnapshotIndexes, activeMirrors, indexBatchRepoNames,
     statsRefreshAllProgress,
   } = useActivity();
@@ -124,22 +123,37 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
   // Shared computation (activity.tsx) — the Sidebar's status strip and this panel's empty-state
   // derive from the same counter, so they can't disagree. Includes queued batches/mirrors.
   const hasActive = activeTaskCount({
-    indexing, activeBackup, activePrune, activeCleanup, statsRefreshing, activeIndexBatches,
+    indexing, backupQueue, activePrune, activeCleanup, statsRefreshing, activeIndexBatches,
     activeSnapshotIndexes, activeMirrors, statsRefreshAllProgress,
   }) > 0;
 
-  // Cancel affordance for a scheduler-triggered backup — cancelBackup() already kills
-  // whatever's in BackupHandle.child regardless of whether it was started manually or by the
-  // scheduler (unchanged since v0.3.0); the only thing missing was a button to call it from
-  // here. Resets automatically once activeBackup clears (its underlying `task` op reaches a
-  // terminal phase regardless of outcome — success, failure, or this very cancel — see
-  // reduceSchedulerBackup), so it's ready again the next time a scheduled backup runs.
-  const [stoppingScheduled, setStoppingScheduled] = useState(false);
-  useEffect(() => {
-    if (!activeBackup) setStoppingScheduled(false);
-  }, [activeBackup]);
+  const runningBackup = backupQueue.running;
+  const runningProgress =
+    backupProgress && backupProgress.operationId === runningBackup?.operationId
+      ? backupProgress.progress
+      : null;
 
-  // Same pattern, for the prune row below — resets once activePrune clears (its `task` op
+  // Keyed by run *and* phase, so a Stop clicked during the transfer doesn't leave a later "Skip
+  // retention" on the same run disabled. Ids are never reused, so nothing needs pruning.
+  const [stoppingBackups, setStoppingBackups] = useState<Set<string>>(new Set());
+  const isStoppingBackup = (operationId: string, phase: string) =>
+    stoppingBackups.has(`${operationId}:${phase}`);
+  const stopBackup = async (operationId: string, phase: string) => {
+    const key = `${operationId}:${phase}`;
+    setStoppingBackups((prev) => new Set(prev).add(key));
+    try {
+      await cancelBackup(operationId);
+    } catch {
+      // The cancel call itself failed and the run is untouched — allow a retry.
+      setStoppingBackups((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
+  // For the prune row below — resets once activePrune clears (its `task` op
   // reached a terminal phase: finished, failed, or this very cancel).
   const [stoppingPrune, setStoppingPrune] = useState(false);
   useEffect(() => {
@@ -153,7 +167,7 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
     if (!activeCleanup) setStoppingCleanup(false);
   }, [activeCleanup]);
 
-  // Same pattern as stoppingScheduled above, generalized to a set since multiple "Index All"
+  // Same pattern as stoppingPrune above, generalized to a set since multiple "Index All"
   // batches can be stopping independently at once. cancel_index_batch(operationId) takes effect
   // between snapshots (see browse.rs), so an id stays in this set for however long that batch's
   // in-flight snapshot takes to finish; it's pruned once that batch's terminal task event lands
@@ -280,19 +294,17 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
                 </div>
               );
             })}
-            {activeBackup && (
+            {runningBackup && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm text-gray-200 truncate" title={activeBackup.planName ?? undefined}>
-                    {activeBackup.planName ?? "Scheduled backup"}
+                  <p className="text-sm text-gray-200 truncate" title={runningBackup.planName}>
+                    {runningBackup.planName}
                   </p>
-                  {activeBackup.phase === "backup" && (
+                  {/* No Stop while `forget` itself runs — it has no cancel path. */}
+                  {runningBackup.phase === "backup" && (
                     <button
-                      onClick={async () => {
-                        setStoppingScheduled(true);
-                        try { await cancelBackup(); } catch {}
-                      }}
-                      disabled={stoppingScheduled}
+                      onClick={() => stopBackup(runningBackup.operationId, runningBackup.phase)}
+                      disabled={isStoppingBackup(runningBackup.operationId, runningBackup.phase)}
                       title="Stop"
                       aria-label="Stop"
                       className="text-red-300 hover:text-red-200 flex-shrink-0 disabled:opacity-50"
@@ -300,15 +312,26 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
                       <StopIcon />
                     </button>
                   )}
+                  {runningBackup.phase === "waitingForRepo" && (
+                    <button
+                      onClick={() => stopBackup(runningBackup.operationId, runningBackup.phase)}
+                      disabled={isStoppingBackup(runningBackup.operationId, runningBackup.phase)}
+                      className="text-xs text-red-300 hover:text-red-200 flex-shrink-0 whitespace-nowrap disabled:opacity-50"
+                    >
+                      Skip retention
+                    </button>
+                  )}
                 </div>
-                <ProgressBar percent={(activeBackup.progress?.percentDone ?? 0) * 100} />
+                <ProgressBar percent={(runningProgress?.percentDone ?? (runningBackup.phase === "backup" ? 0 : 1)) * 100} />
                 <p className="text-xs text-gray-500">
-                  {activeBackup.phase === "retention"
+                  {runningBackup.phase === "retention"
                     ? "Applying retention rules…"
-                    : stoppingScheduled
+                    : runningBackup.phase === "waitingForRepo"
+                    ? "Waiting for the repository to be free…"
+                    : isStoppingBackup(runningBackup.operationId, runningBackup.phase)
                     ? "Stopping…"
-                    : activeBackup.progress
-                    ? `${(activeBackup.progress.itemsDone ?? 0).toLocaleString()} / ${(activeBackup.progress.itemsTotal ?? 0).toLocaleString()} files`
+                    : runningProgress
+                    ? `${(runningProgress.itemsDone ?? 0).toLocaleString()} / ${(runningProgress.itemsTotal ?? 0).toLocaleString()} files`
                     : "Starting…"}
                 </p>
               </div>
@@ -459,10 +482,30 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
           </div>
         </div>
 
-        {(queuedIndexBatches.length > 0 || queuedMirrors.length > 0) && (
+        {(backupQueue.queued.length > 0 || queuedIndexBatches.length > 0 || queuedMirrors.length > 0) && (
           <div className="border-b border-gray-800 pb-1">
             <SectionHeading>Up Next</SectionHeading>
             <div className="space-y-2 px-4 pb-3">
+              {backupQueue.queued.map((run) => {
+                const stopping = isStoppingBackup(run.operationId, "queued");
+                return (
+                  <div key={run.operationId} className="flex items-center justify-between gap-2">
+                    <p className="text-sm text-gray-400 truncate" title={run.planName}>
+                      {run.planName}{" "}
+                      <span className="text-xs text-gray-400">· {stopping ? "Stopping…" : "Queued"}</span>
+                    </p>
+                    <button
+                      onClick={() => stopBackup(run.operationId, "queued")}
+                      disabled={stopping}
+                      title="Stop"
+                      aria-label="Stop"
+                      className="text-red-300 hover:text-red-200 flex-shrink-0 disabled:opacity-50"
+                    >
+                      <StopIcon />
+                    </button>
+                  </div>
+                );
+              })}
               {queuedIndexBatches.map((batch) => {
                 const repoName = indexBatchRepoNames[batch.repoId];
                 const stopping = stoppingBatchIds.has(batch.operationId);

@@ -510,7 +510,7 @@ pub struct CopyHandle {
     pub cancelled: Arc<std::sync::atomic::AtomicBool>,
     /// Set while a copy is executing. Serializes copies so two concurrent
     /// `copy_snapshot` calls can't corrupt the shared `child`/`cancelled`
-    /// state (matches the pattern already used by BackupHandle/RestoreHandle).
+    /// state (matches the pattern already used by RestoreHandle).
     pub busy: std::sync::atomic::AtomicBool,
     /// Identity of the currently-running operation on the `task` event bus, if
     /// any — read by `cancel_copy` to emit a `Cancelling` event. See tasks.rs.
@@ -591,29 +591,6 @@ pub struct MirrorEntry {
     pub dest_id: String,
 }
 
-pub struct BackupHandle {
-    pub child: Arc<Mutex<Option<std::process::Child>>>,
-    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
-    /// Set while a backup is executing. Serializes backups so two concurrent
-    /// `execute_backup` calls (e.g. a scheduler tick colliding with a manual
-    /// backup) can't corrupt the shared `child`/`cancelled` state.
-    pub busy: std::sync::atomic::AtomicBool,
-    /// Identity of the currently-running operation on the `task` event bus, if
-    /// any — read by `cancel_backup` to emit a `Cancelling` event. See tasks.rs.
-    pub current_task: TaskSlot,
-}
-
-impl BackupHandle {
-    pub fn new() -> Self {
-        Self {
-            child: Arc::new(Mutex::new(None)),
-            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            busy: std::sync::atomic::AtomicBool::new(false),
-            current_task: new_task_slot(),
-        }
-    }
-}
-
 pub struct PruneHandle {
     pub child: Arc<Mutex<Option<std::process::Child>>>,
     pub cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -648,7 +625,7 @@ pub struct CleanupHandle {
     pub cancelled: Arc<std::sync::atomic::AtomicBool>,
     /// Set while a cleanup is running. Serializes clicks so two concurrent
     /// clean_cache calls can't both drain and double-count — same busy-guard
-    /// pattern as PruneHandle/BackupHandle.
+    /// pattern as PruneHandle/RestoreHandle.
     pub busy: std::sync::atomic::AtomicBool,
     /// Identity of the currently-running operation on the `task` event bus, if
     /// any — read by `stop_cleanup` to emit a `Cancelling` event. See tasks.rs.
@@ -2795,7 +2772,8 @@ impl AppDb {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, plan_ids_json, cron_expr, enabled, last_run_at, next_run_at, created_at
-                 FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1",
+                 FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
+                 ORDER BY next_run_at, created_at",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -2852,7 +2830,8 @@ impl AppDb {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT {BACKUP_PLAN_COLUMNS} FROM backup_plans WHERE id IN ({placeholders})"
+            "SELECT {BACKUP_PLAN_COLUMNS} FROM backup_plans WHERE id IN ({placeholders}) \
+             ORDER BY name COLLATE NOCASE"
         );
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -3527,6 +3506,44 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         AppDb::init_schema(&conn).unwrap();
         AppDb::new(conn, std::path::PathBuf::new())
+    }
+
+    #[test]
+    fn plans_for_ids_come_back_in_name_order() {
+        let db = test_db();
+        for (id, name) in [("p1", "zulu"), ("p2", "Alpha"), ("p3", "mike")] {
+            let plan: BackupPlan = serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "repoId": "r", "paths": ["/x"], "tags": [],
+                "excludes": [], "retention": null, "limitUpload": null, "limitDownload": null,
+            }))
+            .unwrap();
+            db.save_backup_plan(&plan).unwrap();
+        }
+        let ids = ["p1".to_string(), "p3".to_string(), "p2".to_string()];
+        let names: Vec<String> =
+            db.get_plans_for_ids(&ids).unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Alpha", "mike", "zulu"]);
+    }
+
+    #[test]
+    fn due_schedules_come_back_most_overdue_first() {
+        let db = test_db();
+        for (id, next_run_at, created_at) in [("late", 300, 1), ("tie_b", 100, 3), ("tie_a", 100, 2)] {
+            db.save_schedule(&Schedule {
+                id: id.into(),
+                name: id.into(),
+                plan_ids: vec![],
+                cron_expr: "0 * * * *".into(),
+                enabled: true,
+                last_run_at: None,
+                next_run_at: Some(next_run_at),
+                created_at,
+            })
+            .unwrap();
+        }
+        let order: Vec<String> =
+            db.list_due_schedules(1000).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(order, ["tie_a", "tie_b", "late"]);
     }
 
     #[test]

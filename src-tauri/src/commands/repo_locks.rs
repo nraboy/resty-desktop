@@ -39,6 +39,7 @@
 //!   path within one call.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -92,6 +93,34 @@ impl RepoLocks {
         loop {
             if self.try_claim_exclusive(path) {
                 return WriteGuard { map: Arc::clone(&self.0), path: path.to_string() };
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// [`write_blocking`] that the *user* can give up on: returns `None` once `abort` is set
+    /// while still waiting. `on_wait(true)` fires when it starts waiting and `on_wait(false)`
+    /// when the claim then succeeds. Still no timeout and no force-claim.
+    pub fn write_blocking_unless(
+        &self,
+        path: &str,
+        abort: &AtomicBool,
+        on_wait: &dyn Fn(bool),
+    ) -> Option<WriteGuard> {
+        let mut waited = false;
+        loop {
+            if self.try_claim_exclusive(path) {
+                if waited {
+                    on_wait(false);
+                }
+                return Some(WriteGuard { map: Arc::clone(&self.0), path: path.to_string() });
+            }
+            if abort.load(Ordering::SeqCst) {
+                return None;
+            }
+            if !waited {
+                on_wait(true);
+                waited = true;
             }
             std::thread::sleep(POLL_INTERVAL);
         }
@@ -240,6 +269,27 @@ mod tests {
         assert!(locks.0.lock().unwrap().get("/repo").unwrap().exclusive);
         drop(guard);
         assert!(locks.0.lock().unwrap().get("/repo").is_none());
+    }
+
+    #[test]
+    fn abortable_write_gives_up_only_when_asked() {
+        let locks = RepoLocks::new();
+        let reader = locks.read("/repo");
+        let abort = AtomicBool::new(false);
+        let waits = Mutex::new(Vec::new());
+
+        // Aborting from inside the first wait callback stands in for the user's click.
+        let guard = locks.write_blocking_unless("/repo", &abort, &|waiting| {
+            waits.lock().unwrap().push(waiting);
+            abort.store(true, Ordering::SeqCst);
+        });
+        assert!(guard.is_none());
+        assert_eq!(*waits.lock().unwrap(), [true]);
+        assert!(!locks.0.lock().unwrap().get("/repo").unwrap().exclusive);
+
+        // A free repo is claimed even with the flag set: it only abandons a wait.
+        drop(reader);
+        assert!(locks.write_blocking_unless("/repo", &abort, &|_| panic!("no wait")).is_some());
     }
 
     #[test]

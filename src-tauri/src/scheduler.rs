@@ -1,15 +1,25 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+//! The runner for the single backup lane (`backup_queue.rs`). It picks the next run — a queued
+//! manual run, else the rest of the schedule already started, else the most overdue schedule —
+//! and carries it through backup and retention before picking another.
+
+use std::sync::atomic::Ordering;
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::backup_queue::{
+    pending_ctx, BackupQueue, Ctx, Entry, RunControl, RunInfo, RunPhase, RunResult,
+    RUN_FINISHED_EVENT,
 };
-
-use tauri::{Emitter, Manager};
-
-use crate::commands::cache::{AppDb, BackupHandle, MasterKey};
+use crate::commands::cache::{AppDb, BackupPlan, MasterKey};
 use crate::commands::repo_locks::RepoLocks;
 use crate::commands::schedule::next_fire_time;
-use crate::commands::snapshot::{apply_retention, execute_backup, has_effective_retention, log_retention_failure, log_schedule_failure, BackupOptions};
+use crate::commands::snapshot::{
+    apply_retention, execute_backup, has_effective_retention, log_cancelled_before_start,
+    log_retention_failure, log_schedule_failure, BackupOptions, RetentionWait,
+};
 use crate::tasks::TaskOrigin;
+
+const RETENTION_STOPPED_ERROR: &str = "Skipped because Stop was pressed";
 
 // Seconds to sleep until the next wall-clock minute boundary (:00).
 // Returns 60 when already exactly on a boundary so we never busy-spin.
@@ -17,82 +27,83 @@ fn secs_until_next_minute(now_secs: u64) -> u64 {
     60 - (now_secs % 60)
 }
 
-pub fn spawn(app: tauri::AppHandle) {
-    let running = Arc::new(AtomicBool::new(false));
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn spawn(app: AppHandle) {
+    // The minute tick only wakes the runner; the runner itself decides what is due.
+    let tick_app = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            tokio::time::sleep(tokio::time::Duration::from_secs(secs_until_next_minute(now)))
-                .await;
+            let wait = secs_until_next_minute(now_secs().max(0) as u64);
+            tokio::time::sleep(tokio::time::Duration::from_secs(wait)).await;
+            let queue = tick_app.state::<BackupQueue>();
+            queue.lock().clear_skips();
+            queue.wake.notify_one();
+        }
+    });
 
-            if running.load(Ordering::SeqCst) {
-                continue;
+    tauri::async_runtime::spawn(async move {
+        loop {
+            while let Some(entry) = next_run(&app) {
+                let info = entry.info.clone();
+                // Its own task per run: a panic must not take the only runner down with it.
+                let result = tauri::async_runtime::spawn(run_job(app.clone(), entry))
+                    .await
+                    .unwrap_or_else(|_| RunResult::failed(&info, "The backup stopped unexpectedly"));
+                let queue = app.state::<BackupQueue>();
+                queue.lock().finish(result.covers_schedule());
+                // Result first: the other order shows a run that is in neither the queue nor
+                // the results for a moment.
+                let _ = app.emit(RUN_FINISHED_EVENT, &result);
+                queue.publish(&app);
             }
-            running.store(true, Ordering::SeqCst);
-
-            let app_clone = app.clone();
-            let running_clone = Arc::clone(&running);
-            tauri::async_runtime::spawn(async move {
-                tick(&app_clone).await;
-                running_clone.store(false, Ordering::SeqCst);
-            });
+            app.state::<BackupQueue>().wake.notified().await;
         }
     });
 }
 
-async fn tick(app: &tauri::AppHandle) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+fn next_run(app: &AppHandle) -> Option<Entry<Ctx>> {
+    // Nothing new starts while locked.
+    if app.state::<MasterKey>().get().is_err() {
+        cancel_all_queued(app);
+        return None;
+    }
+    let queue = app.state::<BackupQueue>();
+    let mut next = queue.lock().start_next(now_secs());
+    if next.is_none() {
+        claim_due(app);
+        next = queue.lock().start_next(now_secs());
+    }
+    if next.is_some() {
+        queue.publish(app);
+    }
+    next
+}
 
+/// Moves the most overdue schedule's plans into the queue.
+fn claim_due(app: &AppHandle) {
     let db = app.state::<AppDb>();
-    let master_key = app.state::<MasterKey>();
-    let backup_handle = app.state::<BackupHandle>();
-    let repo_locks = app.state::<RepoLocks>();
+    let queue = app.state::<BackupQueue>();
+    let now = now_secs();
 
-    // Skip silently when app is locked
-    if master_key.get().is_err() {
-        return;
-    }
-
-    // A backup (manual or scheduled) is already running. Skip this tick entirely
-    // without recording the schedules as run, so they stay due and retry on the
-    // next tick rather than being silently advanced past. The compare_exchange in
-    // execute_backup remains the actual guard against the race; this is the clean
-    // early-out so a collision doesn't drop a scheduled occurrence.
-    if backup_handle.busy.load(Ordering::SeqCst) {
-        return;
-    }
-
-    let due = match db.list_due_schedules(now) {
-        Ok(v) => v,
-        Err(_) => return,
-    };
-
+    let Ok(due) = db.list_due_schedules(now) else { return };
     for sched in due {
-        let plans = match db.get_plans_for_ids(&sched.plan_ids) {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
+        if queue.lock().is_skipped(&sched.id) {
+            continue;
+        }
+        let Ok(plans) = db.get_plans_for_ids(&sched.plan_ids) else { continue };
 
-        // Advance next_run_at up front, before the first plan starts, rather than after
-        // the whole schedule (all plans + retention) finishes. A multi-plan schedule can
-        // take minutes to run; leaving the old next_run_at in place until everything
-        // completes made Upcoming Tasks show a stale past time (and the schedule
-        // re-eligible as "due") for the entire run instead of just the instant it fired.
+        // Advanced up front, before the first plan starts, so Upcoming Tasks doesn't show a
+        // stale past time for the whole run.
         //
-        // A cron-parse failure here deliberately still nulls next_run_at (via `None` below) —
-        // list_due_schedules filters on next_run_at IS NOT NULL, so leaving the old (now-past)
-        // value in place would keep the schedule permanently due and re-fire it every tick
-        // instead of retiring it. What was missing was visibility: both this and a failed
-        // record_schedule_run write used to be silently discarded (`.ok()`/`let _ =`), so a
-        // schedule could stop firing forever with nothing surfaced anywhere. log_schedule_failure
-        // logs a visible backup_history row the same way log_retention_failure already does for a
-        // failed retention.
+        // A cron-parse failure deliberately still nulls next_run_at — list_due_schedules filters
+        // on next_run_at IS NOT NULL, so keeping the past value would re-fire it forever. Both it
+        // and a failed write are logged to backup_history so neither is silent.
         let next = match next_fire_time(&sched.cron_expr) {
             Ok(n) => Some(n),
             Err(e) => {
@@ -101,60 +112,143 @@ async fn tick(app: &tauri::AppHandle) {
             }
         };
         if let Err(e) = db.record_schedule_run(&sched.id, now, next) {
+            // Still due in the DB: without this the runner would re-claim it in a hot loop.
+            queue.lock().skip(&sched.id);
             log_schedule_failure(app, &db, &sched.name, &format!("failed to record run: {e}"));
         }
         let _ = app.emit("schedules:changed", ());
 
+        let due_at = sched.next_run_at.unwrap_or(now);
+        let mut added = false;
         for plan in plans {
-            // The `task` bus (see execute_backup's OperationCtx below) is what the Activity
-            // panel now uses to distinguish a background scheduled backup (which it surfaces,
-            // via origin: "scheduler") from a manual one (which already has its own progress
-            // modal and should stay out of the panel) — see activity.tsx's
-            // reduceSchedulerBackup. The legacy scheduler:backup-started/-finished and
-            // retention-started events this loop used to emit alongside were retired once that
-            // migration landed; the bus already carries everything they did.
-            let outcome = execute_backup(
-                app,
-                &db,
-                &master_key,
-                &backup_handle,
-                &repo_locks,
-                &plan.repo_id,
-                Some(plan.id.as_str()),
-                plan.paths.clone(),
-                plan.tags.clone(),
-                BackupOptions::from(&plan),
-                TaskOrigin::Scheduler,
-            )
-            .await;
-            // Retention follows a completed backup unless the backend flagged it skipped (a
-            // whole source path was missing — see BackupOutcome::retention_skipped).
-            let retention_ok = matches!(&outcome, Ok(o) if !o.retention_skipped);
-
-            if retention_ok {
-                if let Some(r) = &plan.retention {
-                    if has_effective_retention(r) {
-                        // apply_retention's own OperationCtx (kind: Forget) tells the Activity
-                        // panel this plan has moved from the byte-transfer phase to the
-                        // retention finalize step (a `forget`, plus `--prune` unless the repo defers it, that can take 10s+; only
-                        // reached with an effective, non-zero keep value) — the
-                        // panel keeps the active task visible and swaps its subtitle to
-                        // "Applying retention rules…" on that op's "started" event (see
-                        // reduceSchedulerBackup). Only reached when retention actually runs
-                        // (plan succeeded + at least one keep flag set); a plan with no
-                        // retention is dismissed by the Activity panel's own plan lookup
-                        // instead, once it sees the backup finished with nothing configured.
-                        if let Err(e) = apply_retention(
-                            app, &db, &master_key, &repo_locks, &plan.repo_id, Some(&plan.id),
-                            &plan.tags, &plan.paths, r, TaskOrigin::Scheduler,
-                        ) {
-                            log_retention_failure(app, &db, &plan.repo_id, Some(&plan.id), &e);
-                        }
-                    }
-                }
-            }
+            let info = RunInfo::new(&plan, TaskOrigin::Scheduler, Some(sched.id.clone()));
+            added |= queue.lock().push_scheduled(info, due_at, pending_ctx(app));
+        }
+        if added {
+            return;
         }
     }
+}
+
+fn set_phase(app: &AppHandle, phase: RunPhase) {
+    let queue = app.state::<BackupQueue>();
+    queue.lock().set_phase(phase);
+    queue.publish(app);
+}
+
+async fn run_job(app: AppHandle, entry: Entry<Ctx>) -> RunResult {
+    let Entry { info, control, ctx } = entry;
+    let db = app.state::<AppDb>();
+    let master_key = app.state::<MasterKey>();
+    let repo_locks = app.state::<RepoLocks>();
+
+    // Read at start time so edits made while it waited apply.
+    let plan = match db.get_plans_for_ids(std::slice::from_ref(&info.plan_id)) {
+        Ok(mut plans) => plans.pop(),
+        Err(e) => {
+            ctx.failed(e.clone());
+            return RunResult::failed(&info, &e);
+        }
+    };
+    // Deleted while it waited.
+    let Some(plan) = plan else {
+        ctx.cancelled();
+        return RunResult::cancelled(&info);
+    };
+    ctx.activate();
+
+    let outcome = match execute_backup(
+        &app,
+        &db,
+        &master_key,
+        &control,
+        &repo_locks,
+        &plan.repo_id,
+        Some(plan.id.as_str()),
+        plan.paths.clone(),
+        plan.tags.clone(),
+        BackupOptions::from(&plan),
+        ctx,
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(_) if control.cancelled.load(Ordering::SeqCst) => return RunResult::cancelled(&info),
+        Err(e) => return RunResult::failed(&info, &e),
+    };
+
+    // Retention follows a completed backup unless the backend flagged it skipped (a whole source
+    // path was missing, or an append-only repo — see BackupOutcome::retention_skipped).
+    let mut retention_error = None;
+    if !outcome.retention_skipped && plan.retention.as_ref().is_some_and(has_effective_retention) {
+        if control.cancelled.load(Ordering::SeqCst) {
+            // Stop arrived after restic had finished: the snapshot is kept, but nothing may be
+            // deleted after the user asked to stop.
+            log_retention_failure(&app, &db, &plan.repo_id, Some(&plan.id), RETENTION_STOPPED_ERROR);
+            retention_error = Some(RETENTION_STOPPED_ERROR.to_string());
+        } else {
+            set_phase(&app, RunPhase::Retention);
+            // spawn_blocking: the wait for the repository and the `forget` can both take hours.
+            let app_bg = app.clone();
+            let origin = info.origin;
+            retention_error = tauri::async_runtime::spawn_blocking(move || {
+                run_retention(&app_bg, &plan, &control, origin)
+            })
+            .await
+            .unwrap_or_else(|e| Some(e.to_string()));
+        }
+    }
+    RunResult::completed(&info, outcome, retention_error)
+}
+
+/// Applies the plan's retention, returning the error (already logged) if it didn't happen.
+fn run_retention(
+    app: &AppHandle,
+    plan: &BackupPlan,
+    control: &RunControl,
+    origin: TaskOrigin,
+) -> Option<String> {
+    let retention = plan.retention.as_ref()?;
+    let db = app.state::<AppDb>();
+    let on_wait = |waiting: bool| {
+        set_phase(app, if waiting { RunPhase::WaitingForRepo } else { RunPhase::Retention })
+    };
+    let wait = RetentionWait { abort: &control.cancelled, on_wait: &on_wait };
+    let error = apply_retention(
+        app,
+        &db,
+        &app.state::<MasterKey>(),
+        &app.state::<RepoLocks>(),
+        &plan.repo_id,
+        Some(&plan.id),
+        &plan.tags,
+        &plan.paths,
+        retention,
+        origin,
+        Some(&wait),
+    )
+    .err()?;
+    log_retention_failure(app, &db, &plan.repo_id, Some(&plan.id), &error);
+    Some(error)
+}
+
+/// Cancels every waiting run (the running one finishes) and records each in the history, so a
+/// lock or quit never drops a backup silently.
+pub fn cancel_all_queued(app: &AppHandle) {
+    // `try_state`: the exit hook can run for a process that quit before setup managed these.
+    let (Some(queue), Some(db)) = (app.try_state::<BackupQueue>(), app.try_state::<AppDb>()) else {
+        return;
+    };
+    let entries = queue.lock().drain();
+    if entries.is_empty() {
+        return;
+    }
+    for Entry { info, ctx, .. } in entries {
+        ctx.cancelled();
+        log_cancelled_before_start(app, &db, &info.repo_id, &info.plan_id);
+        let _ = app.emit(RUN_FINISHED_EVENT, RunResult::cancelled(&info));
+    }
+    queue.publish(app);
 }
 
 #[cfg(test)]
