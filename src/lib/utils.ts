@@ -32,6 +32,23 @@ export function isWindows(): boolean {
   return typeof navigator !== "undefined" && isWindowsUserAgent(navigator.userAgent);
 }
 
+/** Example of a full local path, for the repository path field's placeholder and error. */
+export function localPathExample(windows: boolean): string {
+  return windows ? "C:\\Backups\\repo" : "/path/to/repo";
+}
+
+/**
+ * Why a typed local repository path is unusable, or null if it's fine. Expects an already
+ * trimmed path. Only a full path is accepted (`/…`, or on Windows `C:\…` / `\\server\share`):
+ * no shell expands `~`, a relative path would resolve against the app's own working directory,
+ * and anything else (quotes from "Copy as path", a remote URL) is malformed here. Existence is
+ * deliberately not checked.
+ */
+export function localPathError(path: string, windows: boolean): string | null {
+  const absolute = windows ? /^([A-Za-z]:[\\/]|\\\\)/.test(path) : path.startsWith("/");
+  return absolute ? null : `Enter a full path, such as ${localPathExample(windows)}`;
+}
+
 /**
  * Parses the pack-size field (MiB). Blank = restic's default (`value: undefined`). Whole
  * numbers only — `parseInt` alone would silently truncate "12.5" or "1e2" — within restic's

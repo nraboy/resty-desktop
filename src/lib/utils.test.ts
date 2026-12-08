@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isPermissionWarning, mergeTags, withKeepTags, isWindowsUserAgent, needsFullDiskAccess, parsePackSize, parseRetention, planMatchesFilter, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
+import { isPermissionWarning, mergeTags, withKeepTags, isWindowsUserAgent, localPathError, needsFullDiskAccess, parsePackSize, parseRetention, planMatchesFilter, planReadPaths, retentionToFields, sortPaths, uniqueCopyName } from "./utils";
 
 describe("needsFullDiskAccess", () => {
   describe("~/Library paths", () => {
@@ -105,6 +105,27 @@ describe("isWindowsUserAgent", () => {
   it("does not match WebKitGTK on Linux", () => {
     expect(isWindowsUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)")).toBe(false);
   });
+});
+
+describe("localPathError", () => {
+  it.each(["/", "/home/me/backups", "/Volumes/My Disk/repo"])("accepts %s on macOS/Linux", (p) => {
+    expect(localPathError(p, false)).toBeNull();
+  });
+  it.each(["C:\\Backups", "d:/backups", "\\\\server\\share\\repo"])("accepts %s on Windows", (p) => {
+    expect(localPathError(p, true)).toBeNull();
+  });
+  it.each(["", "~/backups", "backups/repo", "./repo", '"/home/me"', "'/home/me'", "s3:bucket", "C:\\Backups"])(
+    "rejects %s on macOS/Linux",
+    (p) => {
+      expect(localPathError(p, false)).toMatch(/full path/);
+    },
+  );
+  it.each(["", "~\\backups", "backups", '"C:\\Backups"', "C:", "C:repo", "\\repo", "/home/me", "s3:bucket"])(
+    "rejects %s on Windows",
+    (p) => {
+      expect(localPathError(p, true)).toMatch(/full path/);
+    },
+  );
 });
 
 describe("parsePackSize", () => {

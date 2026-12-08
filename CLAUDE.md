@@ -51,7 +51,7 @@ src/
     icons.tsx             # Canonical glyph icons — single source for every icon used in more than one place; same meaning = same drawing
     ImportExportCard.tsx  # Settings card: export/import bundle + Backrest config.json — see docs/data.md
     InsecureTlsField.tsx  # "Skip TLS certificate verification (--insecure-tls)" checkbox + tooltip, for `rest:https` paths only — see docs/frontend.md
-    Input.tsx             # Labeled input with error state; optional inline clear
+    Input.tsx             # Labeled input with error state (`invalid` for a red border with no message); optional inline clear
     Modal.tsx             # Overlay modal dialog
     ProgressBar.tsx       # Determinate/indeterminate progress bar, shared across modals
     RestServerLogin.tsx   # "Server username" / "Server password" pair shown instead of the generic credential rows for `rest:` URLs — see docs/frontend.md
@@ -68,7 +68,7 @@ src/
     activity.tsx          # ActivityProvider: indexing, the backup queue, standalone retention, stats, mirrors via backend events — see docs/concurrency.md
     format.ts             # formatBytes, formatSize, formatDate, formatDuration, dbSizeHint (Settings DB-size hint), etc.
     config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning; RESTIC_PATH_SAVED_EVENT
-    utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths); isSelectingText — every clickable row/card ignores the click that ends a drag-to-select; swallowNextClick — dismissing the context menu or Activity panel doesn't click what's underneath
+    utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths); isSelectingText — every clickable row/card ignores the click that ends a drag-to-select; swallowNextClick — dismissing the context menu or Activity panel doesn't click what's underneath; localPathError — a local repo path must be absolute
     theme.tsx             # ThemeProvider + useTheme(); persists to localStorage
     styles.ts             # CLICKABLE_CARD_HOVER — the shared hover cue for clickable list cards — see docs/frontend.md
     cron.ts               # parseCronToSimple/buildCronExpr — pure cron helpers, unit-tested
@@ -77,7 +77,7 @@ src/
     node-stubs.d.ts       # Ambient node:* types for the file-reading tests (the project has no @types/node)
   pages/
     AuthPage.tsx          # Master password setup (first launch) and unlock screen
-    RepositoriesPage.tsx  # Add/open/duplicate/delete/edit repos, remote URL + credentials, read-only flag, stats refresh, mirror, prune, check, Index All — see docs/frontend.md
+    RepositoriesPage.tsx  # Add/open/duplicate/delete/edit repos, local path (typed or Browse…) or remote URL + credentials, read-only flag, stats refresh, mirror, prune, check, Index All — see docs/frontend.md
     SnapshotsPage.tsx     # Snapshot table; stale-while-revalidate cache; restore, copy, tag, delete, per-snapshot index; wide-only Size column (cached summary size) — see docs/frontend.md
     BrowsePage.tsx        # File tree inside a snapshot; restore, tag management, search entry point — see docs/frontend.md
     SearchPage.tsx        # Full-text file search within one snapshot; index state machine — see docs/frontend.md
@@ -262,6 +262,10 @@ proposing a change — several are pinned by a named test or reference a confirm
 - Backend credentials use their own nonce/ciphertext columns, not folded into the password blob
 - `apply_backend_env` filters reserved credential keys itself, not just `validate_credentials`
 - `validate_credentials` deliberately allows arbitrary keys for `BackendKind::Rest`
+- A local repo path is free text (issue #70): trimmed, and it must be absolute (`localPathError`),
+  with **no existence check** — a typo is the user's to find. An unchanged stored path (edit,
+  duplicate) is neither trimmed nor validated. The Remote URL field isn't held to this rule — see
+  docs/frontend.md
 - `--insecure-tls` is a per-repo, user-acknowledged flag for `rest:https://` repos (`apply_tls_flags` at
   every restic `Command` site, since restic has no env var for it); `check_tls_compat` refuses a
   copy/mirror pair where it would disable verification on an unflagged TLS-verifying repo; the

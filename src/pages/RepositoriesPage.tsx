@@ -48,7 +48,7 @@ import {
   supportsInsecureTls,
 } from "../lib/backends";
 import { formatRelative, formatRepoSize, formatTimestamp } from "../lib/format";
-import { uniqueCopyName, isSelectingText } from "../lib/utils";
+import { uniqueCopyName, isSelectingText, isWindows, localPathError, localPathExample } from "../lib/utils";
 import Button from "../components/Button";
 import ActionButton from "../components/ActionButton";
 import Input from "../components/Input";
@@ -98,6 +98,7 @@ export default function RepositoriesPage() {
   // Which required fields the last Open/Create/Test attempt found empty — each is marked on its
   // field, and cleared as soon as the user edits it.
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const localPathInputRef = useRef<HTMLInputElement>(null);
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; path?: string; password?: string }>({});
   const [readOnly, setReadOnly] = useState(false);
   const [insecureTls, setInsecureTls] = useState(false);
@@ -539,12 +540,21 @@ export default function RepositoriesPage() {
     setDuplicateSecretsError(false);
   };
 
+  // The path the add dialog submits and tests. A duplicate's untouched path is the source's,
+  // passed through as stored (see resolveEditPath).
+  const addPath = () => (form.path === duplicateSource?.path ? form.path : form.path.trim());
+
   // The required fields of the add/open/create dialog that are still empty, with the message
   // to show on each. `needName` is false for Test Connection, which doesn't need a name.
   const requiredFieldErrors = (needName: boolean) => {
     const errs: { name?: string; path?: string; password?: string } = {};
     if (needName && !form.name.trim()) errs.name = "Enter a name for this repository.";
-    if (!form.path) errs.path = pathMode === "local" ? "Choose a folder." : "Enter the repository URL.";
+    const path = form.path.trim();
+    if (!path) errs.path = pathMode === "local" ? "Enter or choose a folder." : "Enter the repository URL.";
+    else if (pathMode === "local" && form.path !== duplicateSource?.path) {
+      const invalid = localPathError(path, isWindows());
+      if (invalid) errs.path = invalid;
+    }
     if (!noPassword && !form.password) errs.password = "Enter the repository password.";
     return errs;
   };
@@ -554,7 +564,8 @@ export default function RepositoriesPage() {
   // scrolled down to click Open.
   const missingFieldLabels = [
     fieldErrors.name && "Name",
-    fieldErrors.path && (pathMode === "local" ? "Folder" : "Repository URL"),
+    // A malformed path isn't a missing one; it has its own message under the field.
+    fieldErrors.path && !form.path.trim() && (pathMode === "local" ? "Folder" : "Repository URL"),
     fieldErrors.password && "Repository password",
   ].filter((l): l is string => !!l);
 
@@ -567,18 +578,16 @@ export default function RepositoriesPage() {
       // Name is the first field and scrolls out of view in a short window; bring it back so the
       // marker on it is actually seen. (The summary beside the buttons names every missing field.)
       if (missing.name) nameInputRef.current?.focus();
+      else if (missing.path) localPathInputRef.current?.focus();
       return;
     }
     setLoading(true);
     setError("");
     const id = crypto.randomUUID();
-    // Only the remote branch is freeform text that can carry paste whitespace. A
-    // local path comes from the folder picker (pickFolder) exactly as the
-    // filesystem returned it, and a trailing space is legal in a directory name on
-    // macOS/Linux — trimming that would silently repoint the repo at a path that
-    // doesn't exist. An untrimmed remote path (e.g. a pasted " rest:https://…")
-    // would detect as "local" and silently skip credential validation entirely.
-    const path = pathMode === "remote" ? form.path.trim() : form.path;
+    // Trimmed because both kinds are free text that can carry paste whitespace: an
+    // untrimmed remote path (e.g. " rest:https://…") would detect as "local" and
+    // silently skip credential validation entirely.
+    const path = addPath();
     const credentials = buildAddCredentials();
     try {
       if (modalMode === "init") {
@@ -623,18 +632,36 @@ export default function RepositoriesPage() {
     }
   };
 
+  // The path the edit dialog would save or test, and what's wrong with it. An untouched local
+  // path is passed through as stored (not trimmed or validated), so a repo saved with an
+  // unusual path can still be renamed or tested.
+  const resolveEditPath = (target: Repository): { path: string; error: string | null } => {
+    if (isRemoteRepo(target.path)) return { path: editPath.trim(), error: null };
+    if (editPath === target.path) return { path: editPath, error: null };
+    const path = editPath.trim();
+    return { path, error: path === target.path ? null : localPathError(path, isWindows()) };
+  };
+
   const handleRename = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editTarget || !editName.trim() || !editPath.trim() || (!editNoPassword && !editPassword.trim())) return;
+    if (!editTarget || !editName.trim() || (!editNoPassword && !editPassword.trim())) return;
+    if (!editPath.trim()) {
+      setEditTestResult({ ok: false, message: "Enter a repository path." });
+      return;
+    }
     // Never save from a modal whose stored secrets didn't load — editCredentialRows
     // would still be at its unpopulated initial state, and sending that as
     // `credentials` would be read by update_repo_secrets as "clear stored
     // credentials". Save is also disabled in this state (see the Save button below);
     // this is the belt to that braces.
     if (editSecretsLoading || editSecretsError) return;
-    const trimmedPath = editPath.trim();
+    const { path: newPath, error: pathError } = resolveEditPath(editTarget);
+    if (pathError) {
+      setEditTestResult({ ok: false, message: pathError });
+      return;
+    }
     const originalKind = detectBackend(editTarget.path);
-    const newKind = detectBackend(trimmedPath);
+    const newKind = detectBackend(newPath);
     // Backend kind is derived from the path (never stored — see CLAUDE.md), so a
     // path edit that changes the backend while credentials are already *stored*
     // would silently leave those credentials pointed at the wrong kind of backend.
@@ -661,8 +688,8 @@ export default function RepositoriesPage() {
       if (editName.trim() !== editTarget.name) {
         await renameRepo(editTarget.id, editName.trim());
       }
-      if (trimmedPath !== editTarget.path) {
-        await updateRepoPath(editTarget.id, trimmedPath);
+      if (newPath !== editTarget.path) {
+        await updateRepoPath(editTarget.id, newPath);
       }
       const newPassword = editNoPassword ? "" : editPassword.trim();
       const originalPassword = await getRepoPassword(editTarget.id);
@@ -680,11 +707,11 @@ export default function RepositoriesPage() {
       if (editReadOnly !== editTarget.readOnly) {
         await updateRepoReadOnly(editTarget.id, editReadOnly);
       }
-      const newInsecureTls = supportsInsecureTls(trimmedPath) && editInsecureTls;
+      const newInsecureTls = supportsInsecureTls(newPath) && editInsecureTls;
       if (newInsecureTls !== editTarget.insecureTls) {
         await updateRepoInsecureTls(editTarget.id, newInsecureTls);
       }
-      const newAppendOnly = supportsAppendOnly(trimmedPath) && editAppendOnly;
+      const newAppendOnly = supportsAppendOnly(newPath) && editAppendOnly;
       if (newAppendOnly !== editTarget.appendOnly) {
         await updateRepoAppendOnly(editTarget.id, newAppendOnly);
       }
@@ -799,13 +826,12 @@ export default function RepositoriesPage() {
     const missing = requiredFieldErrors(false);
     if (Object.keys(missing).length > 0) {
       setFieldErrors(missing);
+      if (missing.path) localPathInputRef.current?.focus();
       return;
     }
     setTesting(true);
     setTestResult(null);
-    // Same remote-only trim as handleSubmit — see its comment for why local paths
-    // (folder-picker sourced) must not be trimmed.
-    const testPath = pathMode === "remote" ? form.path.trim() : form.path;
+    const testPath = addPath();
     try {
       const useInsecureTls = supportsInsecureTls(testPath) && insecureTls;
       const credentials = buildAddCredentials();
@@ -835,6 +861,7 @@ export default function RepositoriesPage() {
     const selected = await open({ directory: true, multiple: false });
     if (selected) {
       setForm((f) => ({ ...f, path: selected as string }));
+      setTestResult(null);
       setFieldErrors((f) => ({ ...f, path: undefined }));
     }
   };
@@ -1299,15 +1326,12 @@ export default function RepositoriesPage() {
             <label className="block text-sm font-medium text-gray-300 mb-2">Path</label>
             {editTarget && isRemoteRepo(editTarget.path) ? (
               <div className="space-y-3">
-                <input
-                  type="text"
-                  className="w-full px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-sm font-mono text-gray-300 focus:outline-none focus:border-blue-500 placeholder-gray-500"
+                <Input
+                  className="font-mono"
+                  aria-label="Repository URL"
                   value={editPath}
-                  onChange={(e) => setEditPath(e.target.value)}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  autoComplete="off"
+                  onChange={(e) => { setEditPath(e.target.value); setEditTestResult(null); }}
+                  onClear={() => { setEditPath(""); setEditTestResult(null); }}
                 />
                 {hasBrokenRestUserinfo(editPath.trim() || editTarget.path) ? (
                   <p className="text-xs text-amber-400">
@@ -1393,16 +1417,24 @@ export default function RepositoriesPage() {
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <span className={`flex-1 px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-sm font-mono truncate min-w-0 ${editPath ? "text-gray-300" : "text-gray-500"}`}>
-                  {editPath || "No folder selected"}
-                </span>
+                <Input
+                  className="flex-1 min-w-0 font-mono"
+                  aria-label="Folder path"
+                  value={editPath}
+                  onChange={(e) => { setEditPath(e.target.value); setEditTestResult(null); }}
+                  onClear={() => { setEditPath(""); setEditTestResult(null); }}
+                  placeholder={localPathExample(isWindows())}
+                />
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
                   onClick={async () => {
                     const selected = await open({ directory: true, multiple: false });
-                    if (selected) setEditPath(selected as string);
+                    if (selected) {
+                      setEditPath(selected as string);
+                      setEditTestResult(null);
+                    }
                   }}
                 >
                   Browse…
@@ -1474,6 +1506,12 @@ export default function RepositoriesPage() {
                   setEditTestResult({ ok: false, message: "Path and password are required to test." });
                   return;
                 }
+                if (!editTarget) return;
+                const { path: testPath, error: pathError } = resolveEditPath(editTarget);
+                if (pathError) {
+                  setEditTestResult({ ok: false, message: pathError });
+                  return;
+                }
                 setEditTesting(true);
                 setEditTestResult(null);
                 try {
@@ -1484,12 +1522,12 @@ export default function RepositoriesPage() {
                   const credentials = editCredentialRows
                     .map(([k, v]): [string, string] => [k.trim(), credentialValue(k.trim(), v)])
                     .filter(([k]) => k !== "");
-                  const useInsecureTls = supportsInsecureTls(editPath) && editInsecureTls;
-                  await testRepoConnection(editPath.trim(), editNoPassword ? "" : editPassword.trim(), editReadOnly, useInsecureTls, credentials);
+                  const useInsecureTls = supportsInsecureTls(testPath) && editInsecureTls;
+                  await testRepoConnection(testPath, editNoPassword ? "" : editPassword.trim(), editReadOnly, useInsecureTls, credentials);
                   let message = "Connection successful — repository is accessible.";
                   // Skipped for a read-only repo — see the add dialog's handleTest.
-                  if (!editReadOnly && supportsAppendOnly(editPath)) {
-                    const probe = await detectAppendOnly(editPath.trim(), useInsecureTls, credentials).catch(() => null);
+                  if (!editReadOnly && supportsAppendOnly(testPath)) {
+                    const probe = await detectAppendOnly(testPath, useInsecureTls, credentials).catch(() => null);
                     if (probe) {
                       const { appendOnly: detected, note } = applyAppendOnlyProbe(probe, editAppendOnly);
                       setEditAppendOnly(detected);
@@ -1813,14 +1851,14 @@ export default function RepositoriesPage() {
             <div className="flex rounded-lg overflow-hidden border border-gray-700 mb-3">
               <button
                 type="button"
-                onClick={() => { if (pathMode !== "local") { setPathMode("local"); setForm((f) => ({ ...f, path: "" })); setCredentialRows([]); setTestResult(null); } }}
+                onClick={() => { if (pathMode !== "local") { setPathMode("local"); setForm((f) => ({ ...f, path: "" })); setCredentialRows([]); setTestResult(null); setFieldErrors((f) => ({ ...f, path: undefined })); } }}
                 className={`flex-1 py-1.5 text-sm font-medium transition-colors ${pathMode === "local" ? "bg-gray-700 text-gray-100" : "bg-gray-800 text-gray-500 hover:text-gray-300"}`}
               >
                 Local Path
               </button>
               <button
                 type="button"
-                onClick={() => { if (pathMode !== "remote") { setPathMode("remote"); setForm((f) => ({ ...f, path: "" })); setCredentialRows([]); setTestResult(null); } }}
+                onClick={() => { if (pathMode !== "remote") { setPathMode("remote"); setForm((f) => ({ ...f, path: "" })); setCredentialRows([]); setTestResult(null); setFieldErrors((f) => ({ ...f, path: undefined })); } }}
                 className={`flex-1 py-1.5 text-sm font-medium transition-colors ${pathMode === "remote" ? "bg-gray-700 text-gray-100" : "bg-gray-800 text-gray-500 hover:text-gray-300"}`}
               >
                 Remote URL
@@ -1828,25 +1866,30 @@ export default function RepositoriesPage() {
             </div>
             {pathMode === "local" ? (
               <div className="flex items-center gap-2">
-                <span className={`flex-1 px-3 py-2 rounded-lg bg-gray-800 border ${fieldErrors.path ? "border-red-700" : "border-gray-700"} text-sm font-mono truncate min-w-0 ${form.path ? "text-gray-300" : "text-gray-500"}`}>
-                  {form.path || "No folder selected"}
-                </span>
+                <Input
+                  ref={localPathInputRef}
+                  className="flex-1 min-w-0 font-mono"
+                  aria-label="Folder path"
+                  invalid={!!fieldErrors.path}
+                  value={form.path}
+                  onChange={(e) => { setForm({ ...form, path: e.target.value }); setTestResult(null); setFieldErrors((f) => ({ ...f, path: undefined })); }}
+                  onClear={() => { setForm((f) => ({ ...f, path: "" })); setTestResult(null); setFieldErrors((f) => ({ ...f, path: undefined })); }}
+                  placeholder={localPathExample(isWindows())}
+                />
                 <Button type="button" variant="secondary" size="sm" onClick={pickFolder}>
                   Browse…
                 </Button>
               </div>
             ) : (
               <div className="space-y-3">
-                <input
-                  type="text"
-                  className={`w-full px-3 py-2 rounded-lg bg-gray-800 border ${fieldErrors.path ? "border-red-700" : "border-gray-700"} text-sm font-mono text-gray-300 focus:outline-none focus:border-blue-500 placeholder-gray-500`}
+                <Input
+                  className="font-mono"
+                  aria-label="Repository URL"
+                  invalid={!!fieldErrors.path}
                   value={form.path}
                   onChange={(e) => { setForm({ ...form, path: e.target.value }); setTestResult(null); setFieldErrors((f) => ({ ...f, path: undefined })); }}
+                  onClear={() => { setForm((f) => ({ ...f, path: "" })); setTestResult(null); setFieldErrors((f) => ({ ...f, path: undefined })); }}
                   placeholder="s3:s3.amazonaws.com/bucket, sftp:user@host:/path or rest:https://host:8000/repo"
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  autoComplete="off"
                   autoFocus
                 />
                 {hasBrokenRestUserinfo(form.path) ? (
