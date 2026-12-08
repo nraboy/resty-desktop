@@ -2362,16 +2362,15 @@ impl AppDb {
             .filter(|id| !new_ids.contains(id.as_str()))
             .map(|id| id.as_str())
             .collect();
-        if !dropped.is_empty() {
-            // Purely anonymous `?` placeholders, bound positionally — same convention as
-            // the other dynamic IN-lists in this file (e.g. get_settings above).
-            let placeholders = dropped.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-            let sql = format!(
-                "DELETE FROM snapshots_cache WHERE repo_id = ? AND snapshot_id IN ({placeholders})"
-            );
-            let mut p: Vec<&dyn rusqlite::ToSql> = vec![&repo_id];
-            p.extend(dropped.iter().map(|id| id as &dyn rusqlite::ToSql));
-            tx.execute(&sql, p.as_slice()).map_err(|e| e.to_string())?;
+        {
+            // One statement per id, never an `IN (...)` list: SQLite caps a statement at 32,766
+            // variables, and a large retention run can drop more than that at once (issue #66).
+            let mut stmt = tx
+                .prepare_cached("DELETE FROM snapshots_cache WHERE repo_id = ?1 AND snapshot_id = ?2")
+                .map_err(|e| e.to_string())?;
+            for id in &dropped {
+                stmt.execute(params![repo_id, id]).map_err(|e| e.to_string())?;
+            }
         }
 
         {
@@ -4124,9 +4123,6 @@ mod tests {
         assert_eq!(remaining, vec!["aaaa111100000000".to_string()]);
     }
 
-    /// The single-drop case above can't catch an off-by-one in the dynamic placeholder
-    /// list (the `repo_id` param bound first, then N dropped-id params) — this drops two
-    /// of three in one call to exercise that binding with more than one item.
     #[test]
     fn set_snapshots_diff_deletes_multiple_dropped_ids_in_one_call() {
         let db = test_db();
@@ -4147,6 +4143,22 @@ mod tests {
 
         let remaining: Vec<String> = db.get_snapshots_vec("repo1").unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(remaining, vec!["bbbb222200000000".to_string()]);
+    }
+
+    /// Issue #66: dropping more ids than SQLite allows variables in one statement used to
+    /// fail the whole refresh, and every refresh after it.
+    #[test]
+    fn set_snapshots_drops_more_ids_than_sqlite_allows_variables() {
+        let db = test_db();
+        seed_repo(&db, "repo1");
+        let all: Vec<String> =
+            (0..33_000).map(|i| snapshot_json(&format!("{i:016x}"), None)).collect();
+        db.set_snapshots("repo1", &format!("[{}]", all.join(","))).unwrap();
+
+        db.set_snapshots("repo1", &format!("[{}]", all[0])).unwrap();
+
+        let remaining: Vec<String> = db.get_snapshots_vec("repo1").unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(remaining, vec![format!("{:016x}", 0)]);
     }
 
     #[test]

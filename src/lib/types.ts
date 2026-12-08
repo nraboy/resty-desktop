@@ -278,7 +278,7 @@ export const MIRROR_ALREADY_ACTIVE_ERROR = "MirrorAlreadyActive";
 // progress) via a uniform, operationId-correlatable contract.
 export type TaskKind =
   | "backup" | "restore" | "restorePath" | "copy" | "mirror" | "prune"
-  | "forget" | "tag" | "check" | "diff" | "index" | "unlock" | "stats"
+  | "forget" | "retention" | "tag" | "check" | "diff" | "index" | "unlock" | "stats"
   | "testConnection" | "browse" | "init" | "cleanup";
 export type TaskPhase =
   | "pending" | "started" | "progress" | "cancelling" | "cancelled" | "finished" | "failed";

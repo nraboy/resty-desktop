@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { reduceStatsOps, initialStatsOpsState, reduceIndexBatches, reduceSnapshotIndexes, applyQueueSnapshot, findPlanRun, addRunResult, initialBackupQueue, MAX_RUN_RESULTS, reducePrune, reduceCleanup, reduceMirror, activeTaskCount, standaloneSnapshotIndexes, type StatsOpsState, type ActiveTaskCountState } from "./activity";
+import { reduceStatsOps, initialStatsOpsState, reduceIndexBatches, reduceSnapshotIndexes, applyQueueSnapshot, findPlanRun, addRunResult, initialBackupQueue, MAX_RUN_RESULTS, reducePrune, reduceCleanup, reduceMirror, reduceRetentions, addRetentionOutcome, retentionModalView, activeTaskCount, standaloneSnapshotIndexes, type StatsOpsState, type ActiveTaskCountState } from "./activity";
 import type { TaskEvent } from "./types";
 
 function taskEvent(overrides: Partial<TaskEvent>): TaskEvent {
@@ -506,12 +506,19 @@ describe("activeTaskCount", () => {
     activeIndexBatches: [],
     activeSnapshotIndexes: [],
     activeMirrors: [],
+    activeRetentions: [],
     statsRefreshAllProgress: null,
   };
   const buildState = (overrides: Partial<ActiveTaskCountState>): ActiveTaskCountState => ({ ...empty, ...overrides });
 
   it("counts zero when nothing is in flight", () => {
     expect(activeTaskCount(buildState({}))).toBe(0);
+  });
+
+  it("counts standalone retention runs", () => {
+    expect(activeTaskCount(buildState({
+      activeRetentions: [{ operationId: "op1", planId: "p1", repoId: "r1" }],
+    }))).toBe(1);
   });
 
   it("counts indexing as one task", () => {
@@ -625,5 +632,75 @@ describe("standaloneSnapshotIndexes", () => {
     expect(standaloneSnapshotIndexes(batches, standalone)).toEqual([
       { operationId: "opS3", repoId: "repoC", snapshotId: "cccc3333" },
     ]);
+  });
+});
+
+describe("reduceRetentions", () => {
+  const ev = (o: Partial<TaskEvent>) => taskEvent({ kind: "retention", targetId: "plan1", ...o });
+  const started = () => reduceRetentions(new Map(), ev({ phase: "started" }));
+
+  it("adds a run on started", () => {
+    expect(started().get("op1")).toEqual({ operationId: "op1", planId: "plan1", repoId: "repoA" });
+  });
+
+  it.each(["finished", "failed", "cancelled"] as const)("removes the run on %s", (phase) => {
+    expect(reduceRetentions(started(), ev({ phase })).size).toBe(0);
+  });
+
+  it("returns the same reference for a terminal event of an unknown run", () => {
+    const state = started();
+    expect(reduceRetentions(state, ev({ operationId: "other", phase: "finished" }))).toBe(state);
+  });
+
+  // A backup's own retention emits `forget`; it must never get a second row.
+  it.each(["forget", "backup"] as const)("ignores %s events", (kind) => {
+    const state = new Map();
+    expect(reduceRetentions(state, ev({ kind, phase: "started" }))).toBe(state);
+  });
+});
+
+describe("addRetentionOutcome", () => {
+  const ev = (o: Partial<TaskEvent>) => taskEvent({ kind: "retention", targetId: "plan1", ...o });
+
+  it("records success and failure by plan", () => {
+    expect(addRetentionOutcome({}, ev({ phase: "finished" }))).toEqual({ plan1: { operationId: "op1", error: null } });
+    expect(addRetentionOutcome({}, ev({ phase: "failed", error: "boom" }))).toEqual({ plan1: { operationId: "op1", error: "boom" } });
+  });
+
+  it("returns the same reference for anything else", () => {
+    const prev = {};
+    expect(addRetentionOutcome(prev, ev({ phase: "started" }))).toBe(prev);
+    expect(addRetentionOutcome(prev, ev({ phase: "finished", targetId: undefined }))).toBe(prev);
+    expect(addRetentionOutcome(prev, ev({ phase: "finished", kind: "forget" }))).toBe(prev);
+  });
+});
+
+describe("retentionModalView", () => {
+  const base = { starting: false, callResult: undefined, running: false, outcome: undefined, baselineOpId: null };
+
+  it("is idle with nothing in flight", () => {
+    expect(retentionModalView(base)).toEqual({ status: "idle" });
+  });
+
+  it("is running from this page's call or from the provider after a reopen", () => {
+    expect(retentionModalView({ ...base, starting: true })).toEqual({ status: "running" });
+    expect(retentionModalView({ ...base, running: true })).toEqual({ status: "running" });
+  });
+
+  it("is done when the call returns before the terminal event arrives", () => {
+    expect(retentionModalView({ ...base, running: true, callResult: { error: null } })).toEqual({ status: "done" });
+  });
+
+  it("takes the result from the event when there was no call (reopened)", () => {
+    expect(retentionModalView({ ...base, outcome: { operationId: "op2", error: null } })).toEqual({ status: "done" });
+    expect(retentionModalView({ ...base, outcome: { operationId: "op2", error: "boom" } })).toEqual({ status: "failed", error: "boom" });
+  });
+
+  it("ignores the outcome of a run that ended before the dialog opened", () => {
+    expect(retentionModalView({ ...base, outcome: { operationId: "op1", error: "old" }, baselineOpId: "op1" })).toEqual({ status: "idle" });
+  });
+
+  it("shows a failed call that never produced an event", () => {
+    expect(retentionModalView({ ...base, callResult: { error: "boom" } })).toEqual({ status: "failed", error: "boom" });
   });
 });

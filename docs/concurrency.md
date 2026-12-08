@@ -129,7 +129,7 @@ Absent (not `false`) on every other event, so their JSON is unchanged.
 
 **Envelope** (`TaskEvent`, camelCase over the wire):
 `operationId` (unique per operation instance — see below), `kind` (`backup`|`restore`|
-`restorePath`|`copy`|`mirror`|`prune`|`forget`|`tag`|`check`|`diff`|`index`|`unlock`|`stats`|
+`restorePath`|`copy`|`mirror`|`prune`|`forget`|`retention`|`tag`|`check`|`diff`|`index`|`unlock`|`stats`|
 `testConnection`|`browse`|`cleanup`|`init` — `init` is reserved and not emitted yet), `phase`
 (`pending`|`started`|`progress`|`cancelling`|`cancelled`|`finished`|`failed` — `pending` means
 registered and cancellable but still waiting its turn: queued Index All batches, mirror runs and
@@ -244,10 +244,10 @@ would immediately abandon — the real guard is still inside `run_cleanup`. The 
 distinguish `origin` for this kind — `reduceCleanup` treats a `Background`-originated run
 identically to a `Manual` one, including a working Stop button either way.
 
-**Frontend scope — eight stateful consumers so far (`stats`, `index`'s per-snapshot lifecycle,
+**Frontend scope — nine stateful consumers so far (`stats`, `index`'s per-snapshot lifecycle,
 `index`'s batch-level progress, standalone manual snapshot indexes' `activeSnapshotIndexes`, the
-backup progress, `prune`'s `activePrune` row, mirror's `activeMirrors`, and
-cleanup's `activeCleanup` row); everything else still emits into the void.**
+backup progress, `prune`'s `activePrune` row, mirror's `activeMirrors`,
+cleanup's `activeCleanup` row, and standalone retention's `activeRetentions`); everything else still emits into the void.**
 `src/lib/types.ts`
 mirrors the envelope (`TaskEvent`, `TaskKind`, `TaskPhase`,
 `TaskOrigin`, `TaskProgress`) so a consumer has a ready-made contract. `ActivityProvider`
@@ -378,6 +378,14 @@ strip) go through it so a batch's per-snapshot progress isn't also counted or re
 standalone row. Repo names for these rows come from the same `indexBatchRepoNames` lookup (keyed by
 `batchRepoIdsKey`) the batch rows use.
 
+`activeRetentions` is the ninth — the manual "Apply Retention" button (`forget_by_plan`), which emits
+its own `kind: "retention"` rather than `forget` (#66). A manual backup's retention has the same origin
+and `targetId`, so a separate kind is what keeps it from getting a second row beside the backup's;
+don't merge the two or filter by queue state instead. `reduceRetentions` tracks a
+`Map<operationId, ActiveRetention>`; `addRetentionOutcome` keeps the latest result per plan so a
+dialog reopened mid-run can show it (`retentionModalView`). No Stop: `forget` has no cancel path. Like
+prune, the row is lost across a lock/unlock (the provider remounts and there is no "get active" query).
+
 The *data* (the actual `ResticStats` numbers) never rides the event either — a consumer hears
 `finished` and re-reads `get_repo_stats` (a guaranteed cache hit, since `fetch_and_cache_stats`
 writes `repo_stats_cache` before it calls `task_ctx.finished()`), rather than widening the
@@ -386,7 +394,7 @@ it makes "task says finished" provably imply "cache read will see the new value,
 usually true.
 
 `backup` progress is consumed for both origins; `forget` is not consumed at all (the backup queue
-reports the retention phase, and manual "Apply Retention" has its own modal). For every other kind
+reports the retention phase, and a snapshot delete has its own modal). For every other kind
 (`restore`, `copy`, …) **no stateful frontend code subscribes to `task`** at all yet — that remains deliberate,
 not an oversight: a live consumer wired before
 there's an actual feature needing it risks the same fate as an earlier, scrapped attempt at this

@@ -126,7 +126,7 @@ export default function Sidebar({ onLock, activityOpen, onToggleActivity }: Side
   );
 
   return (
-    <aside className="w-56 max-xl:w-16 flex-shrink-0 bg-gray-900 border-r border-gray-800 flex flex-col h-full">
+    <aside data-sidebar className="w-56 max-xl:w-16 flex-shrink-0 bg-gray-900 border-r border-gray-800 flex flex-col h-full">
       <div className="px-4 py-4 border-b border-gray-800 max-xl:px-0">
         <div className="flex items-center gap-2 max-xl:justify-center">
           <img src="/icon.svg" alt="" className="w-7 h-7 flex-shrink-0" />

@@ -2008,10 +2008,12 @@ pub fn apply_retention(
     tags: &[String],
     paths: &[String],
     retention: &RetentionPolicy,
-    // apply_retention always runs as the tail of a backup — the caller passes
-    // through the same origin the triggering execute_backup call used (see
-    // execute_backup's `origin` param).
+    // As the tail of a backup, the same origin the triggering execute_backup call used (see
+    // execute_backup's `origin` param); the manual button passes `Manual`.
     origin: TaskOrigin,
+    // `Retention` from the manual button (forget_by_plan), `Forget` from the backup lane, whose
+    // retention shows on the backup's own row. See TaskKind::Retention.
+    task_kind: TaskKind,
     // `None` waits for the repository unconditionally.
     wait: Option<&RetentionWait>,
 ) -> Result<String, String> {
@@ -2019,9 +2021,10 @@ pub fn apply_retention(
     // explicitly calling task_ctx.failed() instead of relying on `?`), same pattern as
     // fetch_and_cache_stats (repo.rs) — this is a scheduled backup's *retention* step,
     // so a lookup that fails early via `?` would otherwise leave no event on the bus at all.
+    debug_assert!(matches!(task_kind, TaskKind::Forget | TaskKind::Retention));
     let task_ctx = OperationCtx::new(
         app.clone(),
-        TaskKind::Forget,
+        task_kind,
         repo_id,
         plan_id.map(str::to_string),
         origin,
@@ -2067,6 +2070,15 @@ pub fn apply_retention(
         return Err(e);
     }
     let restic_path = super::get_restic_path(db);
+
+    // Before the write guard: a dead remote must not hold the repository while restic retries
+    // it. No deadline on `forget` itself — a real prune can take hours.
+    if crate::cache_warmer::is_remote(&repo.path) {
+        if let Err(e) = super::repo::check_reachable(&repo, &restic_path, super::repo::REACHABILITY_TIMEOUT) {
+            task_ctx.failed(e.clone());
+            return Err(e);
+        }
+    }
 
     // A failed lookup fails closed (no prune): skipping a prune is recoverable with a manual
     // Prune…, while pruning against a repo that opted out can incur early-deletion fees.
@@ -2220,6 +2232,7 @@ pub async fn forget_by_plan(
             &retention,
             // forget_by_plan is the manual "Apply Retention" button (BackupPlansPage).
             TaskOrigin::Manual,
+            TaskKind::Retention,
             None,
         )
     })

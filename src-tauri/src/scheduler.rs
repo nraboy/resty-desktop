@@ -17,7 +17,7 @@ use crate::commands::snapshot::{
     apply_retention, execute_backup, has_effective_retention, log_cancelled_before_start,
     log_retention_failure, log_schedule_failure, BackupOptions, RetentionWait,
 };
-use crate::tasks::TaskOrigin;
+use crate::tasks::{TaskKind, TaskOrigin};
 
 const RETENTION_STOPPED_ERROR: &str = "Skipped because Stop was pressed";
 
@@ -225,6 +225,7 @@ fn run_retention(
         &plan.paths,
         retention,
         origin,
+        TaskKind::Forget,
         Some(&wait),
     )
     .err()?;

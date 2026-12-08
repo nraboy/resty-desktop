@@ -32,6 +32,10 @@ pub enum TaskKind {
     Mirror,
     Prune,
     Forget,
+    /// The manual "Apply Retention" button (`forget_by_plan`). Kept apart from `Forget`, which
+    /// the backup lane's own retention still emits, so the Activity panel can track a standalone
+    /// run without mistaking a backup's retention (same origin, same targetId) for one.
+    Retention,
     Tag,
     Check,
     Diff,
@@ -818,6 +822,13 @@ mod tests {
         assert_eq!(json["progress"]["currentFiles"][0], "a.txt");
         assert_eq!(json["progress"]["currentFiles"][1], "b.txt");
         assert_eq!(json["progress"]["repoId"], "repo-7");
+    }
+
+    /// The frontend tracks standalone retention by this exact string (activity.tsx).
+    #[test]
+    fn retention_kind_serializes_apart_from_forget() {
+        assert_eq!(serde_json::to_value(TaskKind::Retention).unwrap(), "retention");
+        assert_eq!(serde_json::to_value(TaskKind::Forget).unwrap(), "forget");
     }
 
     #[test]

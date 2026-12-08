@@ -43,13 +43,22 @@ as-is. Don't re-flag or "fix" them without understanding why first:
   Statuses are matched only in restic's `unexpected HTTP response (NNN)` shape (identical in 0.17–0.19),
   never as a bare `(404)`, because a failed backup's stderr also carries file names. The connection test
   **fails fast** (kills restic at its first "retrying after" line) and also has a 45s deadline, because
-  restic retries a refused/misdirected/untrusted-certificate first request for ~15 minutes with no flag
+  restic retries a refused/misdirected/untrusted-certificate first request for many minutes (25 measured
+  for a nonexistent host on 0.20.0) with no flag
   to cap it — verified: `restic init` fails at once on an untrusted certificate but `restic snapshots`
   and `restic cat config` back off and re-handshake repeatedly. The test runs `cat config` for a `rest:`
   repo (not `snapshots`): the same first request and the same retry lines, and it still checks the repo
   password, but it reads one small object instead of listing every snapshot, so a large or slow repo
   can't outlast the deadline. Don't "simplify" `test_repo_connection`
   back to `run_restic_blocking` for `rest:` repos.
+- **Retention checks a remote repo is reachable first; `forget` itself has no deadline** (#66). A dead
+  host kept retention retrying for ~25 minutes while holding the repo's write guard and the backup lane.
+  A deadline on `forget` was rejected: a real `forget --prune` can run for hours, and killing it mid-way
+  is worse than waiting. The check has no fail-fast on the first retry line (unlike the connection test),
+  so a blip restic recovers from doesn't skip retention, and uses `--no-lock` so killing it can't leave a
+  stale lock. It applies to every remote backend; a healthy one that takes over 60s to open `config`
+  would skip retention with an error. Known gaps: a host that dies after the check passes, and a hung
+  network share mounted as a local path.
 - **Append-only is a user-visible, stored flag (`append_only`) with advisory auto-detection; `tag` is
   blocked along with forget/prune/retention; retention on such a repo is "not applicable".** Decisions,
   each with its reason:

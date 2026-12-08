@@ -6,7 +6,7 @@ import type { FullDiskAccessStatus } from "../lib/invoke";
 import type { BackupPlan, PlanLastRun, Repository } from "../lib/types";
 import { CANCELLED_BACKUP_ERROR } from "../lib/types";
 import { formatDuration, formatPlanSources, formatRelative, formatTimestamp } from "../lib/format";
-import { findPlanRun, useActivity } from "../lib/activity";
+import { findPlanRun, useActivity, retentionModalView } from "../lib/activity";
 import { isPermissionWarning, isWindows, needsFullDiskAccess, planMatchesFilter, planReadPaths, isSelectingText } from "../lib/utils";
 import { APPEND_ONLY_TITLE } from "../lib/backends";
 import Button from "../components/Button";
@@ -32,7 +32,7 @@ export default function BackupPlansPage() {
   const [lastRuns, setLastRuns] = useState<Record<string, PlanLastRun> | null>(null);
   // Subscribing to clockTick (bumps every 60s) re-renders the page so the relative
   // "Last run" labels stay fresh without a refetch.
-  const { clockTick, backupQueue, backupProgress, runResults } = useActivity();
+  const { clockTick, backupQueue, backupProgress, runResults, activeRetentions, retentionOutcomes } = useActivity();
   void clockTick;
 
   const [deleteTarget, setDeleteTarget] = useState<BackupPlan | null>(null);
@@ -51,9 +51,10 @@ export default function BackupPlansPage() {
   const [contextMenu, setContextMenu] = useState<{ plan: BackupPlan; x: number; y: number } | null>(null);
 
   const [retentionPlan, setRetentionPlan] = useState<BackupPlan | null>(null);
-  const [retentionRunning, setRetentionRunning] = useState(false);
-  const [retentionError, setRetentionError] = useState("");
-  const [retentionDone, setRetentionDone] = useState(false);
+  // Keyed by plan id: the dialog can be hidden and another plan's opened while a call is in flight.
+  const [retentionStarting, setRetentionStarting] = useState<Set<string>>(new Set());
+  const [retentionCallResults, setRetentionCallResults] = useState<Record<string, { error: string | null }>>({});
+  const [retentionBaseline, setRetentionBaseline] = useState<string | null>(null);
 
   const [fdaStatus, setFdaStatus] = useState<FullDiskAccessStatus | null>(null);
   const [fdaWarningPlan, setFdaWarningPlan] = useState<BackupPlan | null>(null);
@@ -203,29 +204,47 @@ export default function BackupPlansPage() {
     ? repos.find((r) => r.id === retentionPlan.repoId)?.deferPrune ?? false
     : false;
 
+  const retentionRunningFor = (planId: string) => activeRetentions.some((r) => r.planId === planId);
+  const retentionView = retentionPlan
+    ? retentionModalView({
+        starting: retentionStarting.has(retentionPlan.id),
+        callResult: retentionCallResults[retentionPlan.id],
+        running: retentionRunningFor(retentionPlan.id),
+        outcome: retentionOutcomes[retentionPlan.id],
+        baselineOpId: retentionBaseline,
+      })
+    : null;
+
   const openRetentionModal = (plan: BackupPlan) => {
     setRetentionPlan(plan);
-    setRetentionError("");
-    setRetentionDone(false);
+    setRetentionBaseline(retentionOutcomes[plan.id]?.operationId ?? null);
+    setRetentionCallResults((prev) => {
+      const next = { ...prev };
+      delete next[plan.id];
+      return next;
+    });
   };
 
-  const closeRetentionModal = () => {
-    if (retentionRunning) return;
-    setRetentionPlan(null);
-  };
+  // Closing while a run is in progress only hides the dialog; the run continues.
+  const closeRetentionModal = () => setRetentionPlan(null);
 
   const startRetention = async () => {
-    if (!retentionPlan || !retentionPlan.retention) return;
-    setRetentionRunning(true);
-    setRetentionError("");
-    setRetentionDone(false);
+    const plan = retentionPlan;
+    if (!plan || !plan.retention) return;
+    setRetentionStarting((prev) => new Set(prev).add(plan.id));
+    const record = (error: string | null) =>
+      setRetentionCallResults((prev) => ({ ...prev, [plan.id]: { error } }));
     try {
-      await forgetByPlan(retentionPlan.repoId, retentionPlan.tags, retentionPlan.paths, retentionPlan.retention, retentionPlan.id);
-      setRetentionDone(true);
+      await forgetByPlan(plan.repoId, plan.tags, plan.paths, plan.retention, plan.id);
+      record(null);
     } catch (err: any) {
-      setRetentionError(String(err));
+      record(String(err));
     } finally {
-      setRetentionRunning(false);
+      setRetentionStarting((prev) => {
+        const next = new Set(prev);
+        next.delete(plan.id);
+        return next;
+      });
     }
   };
 
@@ -437,6 +456,11 @@ export default function BackupPlansPage() {
                       {backupQueue.running?.planId === plan.id ? "Running" : "Queued"}
                     </span>
                   )}
+                  {retentionRunningFor(plan.id) && (
+                    <span className="text-[10px] uppercase tracking-wide font-medium px-1.5 py-0.5 rounded bg-blue-900/40 border border-blue-700/50 text-blue-300 flex-shrink-0 whitespace-nowrap">
+                      Applying retention
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-gray-500 mt-0.5 truncate">
                   {repoName(plan.repoId)} &middot;{" "}
@@ -607,18 +631,23 @@ export default function BackupPlansPage() {
             </p>
 
             <div className="min-h-[48px] flex flex-col justify-center">
-              {retentionRunning && (
-                <div className="flex items-center gap-2 text-sm text-gray-400">
-                  <Spinner className="w-4 h-4 text-blue-400 flex-shrink-0" />
-                  Applying retention policy…
+              {retentionView?.status === "running" && (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm text-gray-400">
+                    <Spinner className="w-4 h-4 text-blue-400 flex-shrink-0" />
+                    Applying retention policy…
+                  </div>
+                  <p className="text-xs text-gray-500">
+                    You can close this window. Retention keeps running and appears in the Activity panel.
+                  </p>
                 </div>
               )}
-              {retentionError && (
+              {retentionView?.status === "failed" && (
                 <div className="p-3 bg-red-900/30 border border-red-700 rounded-lg text-sm text-red-300 font-mono whitespace-pre-wrap break-all">
-                  {retentionError}
+                  {retentionView.error}
                 </div>
               )}
-              {retentionDone && (
+              {retentionView?.status === "done" && (
                 <div className="p-3 bg-green-900/30 border border-green-700 rounded-lg text-sm text-green-300">
                   Retention policy applied successfully.
                 </div>
@@ -626,15 +655,15 @@ export default function BackupPlansPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-1">
-              {retentionDone || retentionError ? (
-                <Button variant="secondary" onClick={closeRetentionModal}>Close</Button>
-              ) : (
+              {retentionView?.status === "idle" ? (
                 <>
-                  <Button variant="secondary" onClick={closeRetentionModal} disabled={retentionRunning}>Cancel</Button>
-                  <Button onClick={startRetention} loading={retentionRunning} disabled={retentionRunning}>
-                    {retentionRunning ? "Running…" : "Apply Retention"}
-                  </Button>
+                  <Button variant="secondary" onClick={closeRetentionModal}>Cancel</Button>
+                  <Button onClick={startRetention}>Apply Retention</Button>
                 </>
+              ) : (
+                <Button variant="secondary" onClick={closeRetentionModal}>
+                  {retentionView?.status === "running" ? "Hide" : "Close"}
+                </Button>
               )}
             </div>
           </div>

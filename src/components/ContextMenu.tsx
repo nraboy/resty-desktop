@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { swallowNextClick } from "../lib/utils";
 
 export type ContextMenuItemDef =
   | {
@@ -17,23 +18,6 @@ type Props = {
   items: ContextMenuItemDef[];
   onClose: () => void;
 };
-
-/**
- * Eats the click that completes an outside mousedown, so dismissing the menu doesn't also open a
- * row or press a button. Right-clicks are left alone, so another row's menu opens directly.
- * Deliberately outlives the menu, which has unmounted by the time the click arrives.
- */
-function swallowNextClick() {
-  const swallow = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
-  window.addEventListener("click", swallow, true);
-  // The click, if any, is dispatched right after mouseup and before this timeout. Releasing here
-  // keeps a drag or Ctrl-click (no click event) from eating a later, unrelated click.
-  window.addEventListener(
-    "mouseup",
-    () => setTimeout(() => window.removeEventListener("click", swallow, true), 0),
-    { capture: true, once: true },
-  );
-}
 
 export default function ContextMenu({ x, y, items, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);

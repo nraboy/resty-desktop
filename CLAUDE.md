@@ -59,15 +59,15 @@ src/
     Tooltip.tsx            # Portal-rendered hover tooltip (@floating-ui/react); ContextMenu's styled sibling — for content hovers only, not icon-button labels (those stay on native title) — see docs/frontend.md and docs/decisions.md
     TruncatedText.tsx     # Text with a native `title` shown only when actually cut off; callers supply the truncation classes (bare `truncate` for free-text cells, `max-xl:truncate` for compact-only ones) — see docs/frontend.md
     Sidebar.tsx           # Icon rail below 1280px (`max-xl:`); left nav with app icon; "Lock" item at the bottom of the nav list (shared handleLock with tray/menu); a footer status strip below the nav list (not a nav item) toggles the Activity panel, showing "N tasks running"/"No background activity" from activeTaskCount()
-    ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, running/queued backups, stats, mirrors); opened via the Sidebar's status strip, open state owned by App.tsx — see docs/concurrency.md
+    ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, running/queued backups, standalone retention, stats, mirrors); opened via the Sidebar's status strip, open state owned by App.tsx; a page click that closes it does nothing else (Sidebar clicks still navigate) — see docs/concurrency.md
   lib/
     types.ts              # Shared TS types (Repository, Snapshot, BackupPlan, etc.); isRemoteRepo() helper
     backends.ts           # detectBackend + credential hints for S3/B2/REST — see docs/restic.md
     invoke.ts             # Typed wrappers over tauri invoke()
-    activity.tsx          # ActivityProvider: indexing, the backup queue, stats, mirrors via backend events — see docs/concurrency.md
+    activity.tsx          # ActivityProvider: indexing, the backup queue, standalone retention, stats, mirrors via backend events — see docs/concurrency.md
     format.ts             # formatBytes, formatSize, formatDate, formatDuration, dbSizeHint (Settings DB-size hint), etc.
     config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning; RESTIC_PATH_SAVED_EVENT
-    utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths); isSelectingText — every clickable row/card ignores the click that ends a drag-to-select
+    utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths); isSelectingText — every clickable row/card ignores the click that ends a drag-to-select; swallowNextClick — dismissing the context menu or Activity panel doesn't click what's underneath
     theme.tsx             # ThemeProvider + useTheme(); persists to localStorage
     styles.ts             # CLICKABLE_CARD_HOVER — the shared hover cue for clickable list cards — see docs/frontend.md
     cron.ts               # parseCronToSimple/buildCronExpr — pure cron helpers, unit-tested
@@ -165,7 +165,7 @@ docs/restic.md "Stale locks" and docs/decisions.md. A repo can be marked **read-
 `apply_repo_flags`); every write op instead calls `ensure_writable` and refuses outright. A stats
 refresh (`fetch_and_cache_stats`) runs restic **twice** — default mode for the restore-size figures,
 then `--mode raw-data` for the on-disk stored size (`ResticStats.raw_size`) — with the second call's
-failure deliberately non-fatal to the refresh; see docs/restic.md. Retention runs `forget --prune` unless the repo has `defer_prune` set (per repo, since cloud early-deletion fees depend on where it's stored); explicit prunes still prune it — see docs/restic.md "Deferred prune".
+failure deliberately non-fatal to the refresh; see docs/restic.md. Retention on a remote repo first runs `check_reachable` (60s, before the write guard) — don't put a deadline on `forget` itself. Retention runs `forget --prune` unless the repo has `defer_prune` set (per repo, since cloud early-deletion fees depend on where it's stored); explicit prunes still prune it — see docs/restic.md "Deferred prune".
 
 ## Concurrency: Per-Repository Lock Registry
 
@@ -184,14 +184,15 @@ restic/cron process — the retry-on-"already locked" logic remains the backstop
 
 ## Operation Event Bus
 
-Full detail (eight stateful frontend consumers, why `operationId` not `repoId`, the mirror/index-batch
+Full detail (nine stateful frontend consumers, why `operationId` not `repoId`, the mirror/index-batch
 per-run registries): **docs/concurrency.md**.
 
 Retain always: `tasks.rs` defines a uniform `task` event (`TaskEvent`) layered **on top of**,
 never instead of, existing detailed feeds (`restore:progress`, etc.; backup progress travels only on this bus). Envelope: `operationId`
 (unique per operation instance — the correlation key, since `repoId` alone can't distinguish
 concurrent operations), `kind`, `phase` (`pending`|`started`|`progress`|`cancelling`|`cancelled`|
-`finished`|`failed`), `repoId`, `targetId`, `origin`, `progress`, `error`, `at` (plus `retentionSkipped`, set only on a finished `backup`). Every
+`finished`|`failed`), `repoId`, `targetId`, `origin`, `progress`, `error`, `at` (plus `retentionSkipped`, set only on a finished `backup`). Kind `retention` is only the manual
+"Apply Retention" button; `forget` is a backup's own retention and snapshot deletes — don't merge them. Every
 restic-shelling operation is wired via `OperationCtx`, except pure-DB reads (`list_snapshots`,
 `get_repo_stats`), the continuous 60s `cache_warmer` snapshot-refresh tick, and the still-unwired
 `refresh_snapshots` and `init_repo` (see docs/concurrency.md). `TaskKind::Cleanup` (`clean_cache`, the

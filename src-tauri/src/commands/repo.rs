@@ -424,6 +424,34 @@ fn run_restic_with_timeout(
     restic_path: &str,
     timeout: std::time::Duration,
 ) -> Result<String, String> {
+    run_restic_bounded(repo, args, restic_path, timeout, true)
+}
+
+/// How long the pre-retention check waits for a remote repository to answer.
+pub(crate) const REACHABILITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Run before retention on a remote repository: restic retries an unreachable backend for ~25
+/// minutes while retention would hold the repository (and the backup lane). Deadline only, no
+/// fail-fast, so a brief network blip restic recovers from doesn't skip retention. `--no-lock`:
+/// killing a check must never leave a stale lock for the `forget` that follows.
+pub(crate) fn check_reachable(
+    repo: &FullRepository,
+    restic_path: &str,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    run_restic_bounded(repo, vec!["cat", "config", "--no-lock"], restic_path, timeout, false)
+        .map(|_| ())
+        .map_err(|e| format!("Could not open the repository, so retention was not run.\n{e}"))
+}
+
+/// Runs restic, killing it at `timeout`, or with `fail_fast` at its first retry line.
+fn run_restic_bounded(
+    repo: &FullRepository,
+    args: Vec<&str>,
+    restic_path: &str,
+    timeout: std::time::Duration,
+    fail_fast: bool,
+) -> Result<String, String> {
     use std::io::Read;
 
     let mut child = one_shot_command(repo, args, restic_path)
@@ -476,7 +504,7 @@ fn run_restic_with_timeout(
     let status = loop {
         match child.try_wait().map_err(|e| format!("Failed to wait for restic: {e}"))? {
             Some(status) => break Some(status),
-            None if retry_seen.load(std::sync::atomic::Ordering::SeqCst) => {
+            None if fail_fast && retry_seen.load(std::sync::atomic::Ordering::SeqCst) => {
                 failed_fast = true;
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1575,7 +1603,7 @@ mod tests {
         last_nonblank_line, lock_retry_step, merge_credentials, parse_raw_data_size,
         parse_stats_json, validate_init_password, validate_restic_path, LockRetry,
         LOCK_FAILURE_PREFIX, LOCK_RETRIES, READ_ONLY_REPO_ERROR,
-        apply_tls_flags, check_tls_compat, ensure_can_delete, run_restic_with_timeout, APPEND_ONLY_REPO_ERROR,
+        apply_tls_flags, check_reachable, check_tls_compat, ensure_can_delete, run_restic_with_timeout, APPEND_ONLY_REPO_ERROR,
         MIXED_INSECURE_TLS_ERROR,
     };
     use super::super::cache::{Credential, FullRepository};
@@ -1871,6 +1899,43 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_reachable_lets_restic_recover_from_a_retry() {
+        let bin = fake_restic(
+            "reach-blip",
+            "echo 'Stat(<config/>) returned error, retrying after 1s: blip' >&2; sleep 1; exit 0",
+        );
+        let repo = tls_repo("rest:https://example.invalid/repo", false);
+        check_reachable(&repo, &bin, std::time::Duration::from_secs(20)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_reachable_gives_up_at_the_deadline() {
+        let bin = fake_restic(
+            "reach-dead",
+            "echo 'Stat(<config/>) returned error, retrying after 1s: no such host' >&2; exec sleep 30",
+        );
+        let repo = tls_repo("rest:https://example.invalid/repo", false);
+        let started = std::time::Instant::now();
+        let err = check_reachable(&repo, &bin, std::time::Duration::from_secs(3)).unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(err.starts_with("Could not open the repository, so retention was not run."), "{err}");
+        assert!(err.contains("no such host"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_reachable_takes_no_repository_lock() {
+        let bin = fake_restic(
+            "reach-nolock",
+            "for a in \"$@\"; do [ \"$a\" = --no-lock ] && exit 0; done; exit 1",
+        );
+        let repo = tls_repo("rest:https://example.invalid/repo", false);
+        check_reachable(&repo, &bin, std::time::Duration::from_secs(20)).unwrap();
     }
 
     #[cfg(unix)]

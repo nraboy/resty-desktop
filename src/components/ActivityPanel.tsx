@@ -66,6 +66,7 @@ import { capList, formatBytes, formatRelative, isOverdue } from "../lib/format";
 import ProgressBar from "./ProgressBar";
 import Tooltip from "./Tooltip";
 import { CheckCircleIcon, XCircleIcon, MinusCircleIcon, WarningIcon } from "./icons";
+import { swallowNextClick } from "../lib/utils";
 
 function SectionHeading({ children }: { children: string }) {
   return <h3 className="text-xs font-semibold text-gray-500 tracking-wider uppercase px-4 pt-4 pb-2">{children}</h3>;
@@ -96,7 +97,7 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
   const {
     indexing, backupQueue, backupProgress, activePrune, activeCleanup, upcoming, recentLogs, statsRefreshing,
     activeIndexBatches, activeSnapshotIndexes, activeMirrors, indexBatchRepoNames,
-    statsRefreshAllProgress,
+    statsRefreshAllProgress, activeRetentions,
   } = useActivity();
   const panelRef = useRef<HTMLElement>(null);
 
@@ -124,7 +125,7 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
   // derive from the same counter, so they can't disagree. Includes queued batches/mirrors.
   const hasActive = activeTaskCount({
     indexing, backupQueue, activePrune, activeCleanup, statsRefreshing, activeIndexBatches,
-    activeSnapshotIndexes, activeMirrors, statsRefreshAllProgress,
+    activeSnapshotIndexes, activeMirrors, activeRetentions, statsRefreshAllProgress,
   }) > 0;
 
   const runningBackup = backupQueue.running;
@@ -201,6 +202,9 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
       const target = e.target as Element | null;
       if (target?.closest?.("[data-activity-toggle]")) return;
       if (panelRef.current && !panelRef.current.contains(target)) {
+        // A left-click on the page only dismisses. Sidebar clicks still act (navigating there is
+        // clearly intended), and so do right-clicks, which open that row's menu.
+        if (e.button === 0 && !target?.closest?.("[data-sidebar]")) swallowNextClick();
         onClose();
       }
     };
@@ -375,6 +379,14 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
                 </p>
               </div>
             )}
+            {activeRetentions.map((r) => (
+              <div key={r.operationId} className="space-y-2">
+                {/* No Stop: `forget` has no cancel path (same as the backup row's retention phase). */}
+                <p className="text-sm text-gray-200 truncate">Applying retention rules</p>
+                <ProgressBar indeterminate percent={0} />
+                <p className="text-xs text-gray-500 truncate">{indexBatchRepoNames[r.repoId] ?? "Repository"}</p>
+              </div>
+            ))}
             {activeCleanup && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">

@@ -170,3 +170,20 @@ export function isSelectingText(container: Node): boolean {
   const selection = window.getSelection();
   return !!selection && !selection.isCollapsed && container.contains(selection.anchorNode);
 }
+
+/**
+ * Call from a mousedown that dismisses an overlay (context menu, Activity panel): eats the click
+ * that completes it, so dismissing doesn't also open a row or press a button. Deliberately
+ * outlives the overlay, which may be gone by the time the click arrives.
+ */
+export function swallowNextClick(): void {
+  const swallow = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
+  window.addEventListener("click", swallow, true);
+  // The click, if any, is dispatched right after mouseup and before this timeout. Releasing here
+  // keeps a drag or Ctrl-click (no click event) from eating a later, unrelated click.
+  window.addEventListener(
+    "mouseup",
+    () => setTimeout(() => window.removeEventListener("click", swallow, true), 0),
+    { capture: true, once: true },
+  );
+}

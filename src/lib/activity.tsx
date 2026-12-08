@@ -156,6 +156,11 @@ export interface ActivityState {
    *  including a run that finds 0 orphans, so an already-clean database still flashes a
    *  near-instant row. That's intentional for a manual, user-initiated click. */
   activeCleanup: ActiveCleanup | null;
+  /** Every running standalone "Apply Retention" (not a backup's own retention) — see
+   *  reduceRetentions. */
+  activeRetentions: ActiveRetention[];
+  /** Latest finished standalone retention per plan id — see addRetentionOutcome. */
+  retentionOutcomes: Record<string, RetentionOutcome>;
   /** Next three enabled, due schedules, soonest first. */
   upcoming: UpcomingBackup[];
   /** Last three backup history entries, newest first. */
@@ -227,7 +232,8 @@ export function standaloneSnapshotIndexes(
  *  the setter/functions in the full ActivityState. */
 export type ActiveTaskCountState = Pick<ActivityState,
   "indexing" | "backupQueue" | "activePrune" | "activeCleanup" | "statsRefreshing"
-  | "activeIndexBatches" | "activeSnapshotIndexes" | "activeMirrors" | "statsRefreshAllProgress">;
+  | "activeIndexBatches" | "activeSnapshotIndexes" | "activeMirrors" | "activeRetentions"
+  | "statsRefreshAllProgress">;
 
 /** Number of background tasks the Activity panel surfaces — drives the Sidebar's footer status
  *  strip and the panel's own empty-state, from one shared computation so they can't drift.
@@ -250,6 +256,7 @@ export function activeTaskCount(state: ActiveTaskCountState): number {
     (state.activeCleanup != null ? 1 : 0) +
     state.activeIndexBatches.length +
     state.activeMirrors.length +
+    state.activeRetentions.length +
     standaloneSnapshotIndexes(state.activeIndexBatches, state.activeSnapshotIndexes).length +
     (state.statsRefreshAllProgress != null ? 1 : state.statsRefreshing.length)
   );
@@ -459,6 +466,89 @@ export function reducePrune(state: ActivePrune | null, event: TaskEvent): Active
   }
 }
 
+/** A standalone "Apply Retention" run (BackupPlansPage), from `kind: "retention"` task events.
+ *  The backup lane's own retention emits `forget` and shows on its backup row instead. */
+export interface ActiveRetention {
+  operationId: string;
+  planId: string;
+  repoId: string;
+}
+
+/** Latest finished standalone retention per plan, so a dialog reopened mid-run can show the result. */
+export interface RetentionOutcome {
+  operationId: string;
+  error: string | null;
+}
+
+/** Pure reducer over `retention`-kind task events. A Map: different plans can run at once.
+ *  Returns the same reference when nothing changes so the caller can skip a re-render. */
+export function reduceRetentions(
+  state: Map<string, ActiveRetention>,
+  event: TaskEvent
+): Map<string, ActiveRetention> {
+  if (event.kind !== "retention") return state;
+  switch (event.phase) {
+    case "started": {
+      const next = new Map(state);
+      next.set(event.operationId, {
+        operationId: event.operationId,
+        planId: event.targetId ?? "",
+        repoId: event.repoId,
+      });
+      return next;
+    }
+    case "finished":
+    case "failed":
+    case "cancelled": {
+      if (!state.has(event.operationId)) return state;
+      const next = new Map(state);
+      next.delete(event.operationId);
+      return next;
+    }
+    default:
+      return state; // retention never emits pending/progress/cancelling
+  }
+}
+
+/** Keyed by plan id, so it stays bounded by the number of plans. */
+export function addRetentionOutcome(
+  prev: Record<string, RetentionOutcome>,
+  event: TaskEvent
+): Record<string, RetentionOutcome> {
+  if (event.kind !== "retention" || !event.targetId) return prev;
+  if (event.phase !== "finished" && event.phase !== "failed") return prev;
+  return {
+    ...prev,
+    [event.targetId]: {
+      operationId: event.operationId,
+      error: event.phase === "failed" ? event.error ?? "Retention failed." : null,
+    },
+  };
+}
+
+export type RetentionView =
+  | { status: "idle" }
+  | { status: "running" }
+  | { status: "done" }
+  | { status: "failed"; error: string };
+
+/** What the Apply Retention dialog shows. Its own call result covers an event that arrives after
+ *  the call returns; the provider's outcome covers a dialog reopened after the page was left
+ *  mid-run. `baselineOpId` (the plan's outcome when the dialog opened) hides earlier runs. */
+export function retentionModalView(a: {
+  starting: boolean;
+  callResult: { error: string | null } | undefined;
+  running: boolean;
+  outcome: RetentionOutcome | undefined;
+  baselineOpId: string | null;
+}): RetentionView {
+  const fresh = a.outcome && a.outcome.operationId !== a.baselineOpId ? a.outcome : undefined;
+  const result = fresh ?? a.callResult;
+  if (result) return result.error ? { status: "failed", error: result.error } : { status: "done" };
+  if (a.starting || a.running) return { status: "running" };
+  return { status: "idle" };
+}
+
 /** The "Clean Orphaned Data" run (Settings), if one is in progress — derived from `kind:
  *  "cleanup"` task events. Single-in-flight app-wide, like `ActivePrune` (backed by the same
  *  busy-flag pattern — see `CleanupHandle` in cache.rs), so a single nullable rather than a Map.
@@ -604,6 +694,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const [activeIndexBatches, setActiveIndexBatches] = useState<ActiveIndexBatch[]>([]);
   const [activeSnapshotIndexes, setActiveSnapshotIndexes] = useState<ActiveSnapshotIndex[]>([]);
   const [activeMirrors, setActiveMirrors] = useState<ActiveMirror[]>([]);
+  const [activeRetentions, setActiveRetentions] = useState<ActiveRetention[]>([]);
+  const [retentionOutcomes, setRetentionOutcomes] = useState<Record<string, RetentionOutcome>>({});
   const [indexBatchRepoNames, setIndexBatchRepoNames] = useState<Record<string, string | null>>({});
   const [clockTick, setClockTick] = useState(0);
   const [statsRefreshAllProgress, setStatsRefreshAllProgress] = useState<{ current: number; total: number } | null>(null);
@@ -627,6 +719,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   // compare-by-reference discipline as indexBatchesRef above (a Map, since multiple mirrors
   // can be queued/running at once — see reduceMirror's doc comment).
   const mirrorsRef = useRef<Map<string, ActiveMirror>>(new Map());
+  // activeRetentions is derived from this via reduceRetentions; same discipline as above.
+  const retentionsRef = useRef<Map<string, ActiveRetention>>(new Map());
 
   const refreshIndexing = () => { loadIndexing().then(setIndexing).catch(() => {}); };
   const refreshUpcoming = () => { loadUpcoming().then(setUpcoming).catch(() => {}); };
@@ -712,6 +806,13 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
         mirrorsRef.current = nextMirrors;
         setActiveMirrors([...nextMirrors.values()]);
       }
+      const nextRetentions = reduceRetentions(retentionsRef.current, e.payload);
+      if (nextRetentions !== retentionsRef.current) {
+        retentionsRef.current = nextRetentions;
+        setActiveRetentions([...nextRetentions.values()]);
+      }
+      // Returns `prev` itself for every other event, so this doesn't re-render.
+      setRetentionOutcomes((prev) => addRetentionOutcome(prev, e.payload));
     });
 
     return () => {
@@ -738,6 +839,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
       ...activeIndexBatches.map((b) => b.repoId),
       ...activeSnapshotIndexes.map((s) => s.repoId),
       ...activeMirrors.map((m) => m.repoId),
+      ...activeRetentions.map((r) => r.repoId),
     ]),
   ].sort().join(",");
   useEffect(() => {
@@ -764,6 +866,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
         recentLogs, statsRefreshing,
         statsFailed, activeIndexBatches, activeSnapshotIndexes, activeMirrors, indexBatchRepoNames,
         clockTick, statsRefreshAllProgress, setStatsRefreshAllProgress,
+        activeRetentions, retentionOutcomes,
       }}
     >
       {children}
