@@ -1010,7 +1010,11 @@ pub async fn execute_backup(
             let mut cmd = std::process::Command::new(&restic_path_inner);
             cmd.args(&args)
                 .env("RESTIC_REPOSITORY", &repo_for_spawn.path)
-                .env("RESTIC_COMPRESSION", &compression_inner);
+                .env("RESTIC_COMPRESSION", &compression_inner)
+                // With --json, restic otherwise writes ~60 status lines a second, and each one
+                // re-renders every useActivity() consumer. Only progress lines are throttled;
+                // summary and error lines are unaffected.
+                .env("RESTIC_PROGRESS_FPS", "2");
             // ensure_writable above already refuses a read-only repo before this closure is
             // ever built, so plain apply_repo_password (no --no-lock) is correct here.
             super::repo::apply_backend_env(&mut cmd, &repo_for_spawn.credentials);

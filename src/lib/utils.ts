@@ -178,12 +178,13 @@ export function isSelectingText(container: Node): boolean {
  */
 export function swallowNextClick(): void {
   const swallow = (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); };
+  const release = () => window.removeEventListener("click", swallow, true);
   window.addEventListener("click", swallow, true);
   // The click, if any, is dispatched right after mouseup and before this timeout. Releasing here
   // keeps a drag or Ctrl-click (no click event) from eating a later, unrelated click.
-  window.addEventListener(
-    "mouseup",
-    () => setTimeout(() => window.removeEventListener("click", swallow, true), 0),
-    { capture: true, once: true },
-  );
+  window.addEventListener("mouseup", () => setTimeout(release, 0), { capture: true, once: true });
+  // Backstop for a mouseup the window never sees: the next press starts a new gesture, so a
+  // stale swallow can't outlive the one that armed it. Added mid-dispatch of the arming
+  // mousedown, after the window's capture phase, so it can't fire for that same press.
+  window.addEventListener("mousedown", release, { capture: true, once: true });
 }
