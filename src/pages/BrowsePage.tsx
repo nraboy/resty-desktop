@@ -17,6 +17,8 @@ import { SearchIcon, RestoreIcon } from "../components/icons";
 import { APPEND_ONLY_TITLE } from "../lib/backends";
 import { isSelectingText } from "../lib/utils";
 
+const SHOW_HIDDEN_KEY = "resty-show-hidden";
+
 const FileIcon = ({ type }: { type: string }) => {
   if (type === "dir") {
     return (
@@ -52,7 +54,7 @@ export default function BrowsePage() {
   const [stripLeadingPath, setStripLeadingPath] = useState(true);
   const [restoring, setRestoring] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; entry: FileEntry } | null>(null);
-  const [showHidden, setShowHidden] = useState(false);
+  const [showHidden, setShowHidden] = useState(() => localStorage.getItem(SHOW_HIDDEN_KEY) === "true");
   const [tags, setTags] = useState<string[]>(snapshot?.tags ?? []);
   // SnapshotsPage/SearchPage pass the snapshot via router state, but LogsPage's hash links,
   // deep links, and a page refresh all arrive without it — backfill the tags from the
@@ -347,7 +349,10 @@ export default function BrowsePage() {
             <input
               type="checkbox"
               checked={showHidden}
-              onChange={(e) => setShowHidden(e.target.checked)}
+              onChange={(e) => {
+                setShowHidden(e.target.checked);
+                localStorage.setItem(SHOW_HIDDEN_KEY, String(e.target.checked));
+              }}
               className="w-4 h-4 accent-blue-500"
             />
             Show hidden files
