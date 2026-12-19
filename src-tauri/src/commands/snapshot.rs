@@ -290,99 +290,223 @@ pub struct SnapshotStats {
     pub total_file_count: u64,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiffEntry {
-    pub path: String,
-    pub change: String, // "added" | "removed" | "modified"
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffChange {
+    Added,
+    Removed,
+    Modified,
+    /// A directory whose changed entries don't all share one change type.
+    Mixed,
 }
 
+#[derive(Debug)]
+struct DiffEntry {
+    path: String,
+    change: DiffChange,
+}
+
+/// A whole `restic diff`, parsed once. `entries` is sorted by path, so everything under one
+/// directory is a single contiguous range that `listing` binary-searches to.
+#[derive(Debug)]
+pub struct ParsedDiff {
+    entries: Vec<DiffEntry>,
+    total_added: u32,
+    total_removed: u32,
+    total_modified: u32,
+}
+
+/// One direct child of the directory DiffPage is showing.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffNode {
+    pub name: String,
+    pub full_path: String,
+    pub is_dir: bool,
+    pub change: DiffChange,
+}
+
+/// `diff_snapshots`' result: the whole diff's totals plus one page of one directory's
+/// children — never the full path list, which can run to millions of entries.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffResult {
-    pub entries: Vec<DiffEntry>,
+pub struct DiffListing {
     pub total_added: u32,
     pub total_removed: u32,
     pub total_modified: u32,
-    pub truncated: bool,
+    pub children: Vec<DiffNode>,
+    pub total_children: u32,
 }
 
-const DIFF_ENTRY_LIMIT: usize = 500;
-
-/// Parses `restic diff`'s plain-text output (`+`/`-`/`M`/`T`-prefixed lines) into a
-/// `DiffResult`, capping stored entries at `DIFF_ENTRY_LIMIT` while still counting the
-/// full totals (so `truncated` reflects reality). Pure — no restic call — so
-/// `diff_snapshots` (the async command wrapper) can be tested by feeding it captured
-/// stdout instead of shelling out to a real restic binary.
-fn parse_diff_output(stdout: &str) -> DiffResult {
+/// Parses `restic diff`'s plain-text output — a modifier column (`+`, `-`, or a mix of
+/// `M`/`T`/`U`/`?`, e.g. `M?` for suspected bitrot) then the path, directories ending in `/` —
+/// into a `ParsedDiff`. Anything else (the header, the trailing stats block) is skipped. Pure —
+/// no restic call — so it's tested on captured stdout instead of a real restic binary.
+fn parse_diff_output(stdout: &str) -> ParsedDiff {
     let mut entries: Vec<DiffEntry> = Vec::new();
     let mut total_added = 0u32;
     let mut total_removed = 0u32;
     let mut total_modified = 0u32;
 
     for line in stdout.lines() {
-        let (change, path) = if let Some(path) = line.strip_prefix("+  ") {
-            total_added += 1;
-            ("added", path)
-        } else if let Some(path) = line.strip_prefix("-  ") {
-            total_removed += 1;
-            ("removed", path)
-        } else if let Some(path) = line.strip_prefix("M  ").or_else(|| line.strip_prefix("T  ")) {
-            total_modified += 1;
-            ("modified", path)
-        } else {
+        let Some((mode, path)) = line.split_once(char::is_whitespace) else { continue };
+        let path = path.trim();
+        if path.is_empty() {
             continue;
-        };
-
-        if entries.len() < DIFF_ENTRY_LIMIT {
-            entries.push(DiffEntry { path: path.trim().to_string(), change: change.to_string() });
         }
+        let change = match mode {
+            "+" => DiffChange::Added,
+            "-" => DiffChange::Removed,
+            m if m.contains(['M', 'T', 'U']) && m.chars().all(|c| matches!(c, 'M' | 'T' | 'U' | '?')) => {
+                DiffChange::Modified
+            }
+            _ => continue,
+        };
+        match change {
+            DiffChange::Added => total_added += 1,
+            DiffChange::Removed => total_removed += 1,
+            _ => total_modified += 1,
+        }
+        entries.push(DiffEntry { path: path.to_string(), change });
     }
 
-    let total = total_added + total_removed + total_modified;
-    let truncated = total as usize > entries.len();
-
-    DiffResult { entries, total_added, total_removed, total_modified, truncated }
+    entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    ParsedDiff { entries, total_added, total_removed, total_modified }
 }
 
+impl ParsedDiff {
+    /// The direct children of `dir` (`""` or `"/"` is the root), directories first then by
+    /// name, paged by `offset`/`limit`. A child is a directory when restic printed it with a
+    /// trailing `/` or something deeper sits under it; a directory's change is the one type
+    /// all its entries share, otherwise `Mixed`.
+    fn listing(&self, dir: &str, offset: usize, limit: usize) -> DiffListing {
+        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        let start = self.entries.partition_point(|e| e.path.as_str() < prefix.as_str());
+        let mut children: Vec<DiffNode> = Vec::new();
+        let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for entry in self.entries[start..].iter().take_while(|e| e.path.starts_with(&prefix)) {
+            let rest = &entry.path[prefix.len()..];
+            let (name, is_dir) = match rest.split_once('/') {
+                Some((name, _)) => (name, true),
+                None => (rest, false),
+            };
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(&i) = index.get(name) {
+                let node = &mut children[i];
+                node.is_dir |= is_dir;
+                if node.change != entry.change {
+                    node.change = DiffChange::Mixed;
+                }
+            } else {
+                index.insert(name, children.len());
+                children.push(DiffNode {
+                    name: name.to_string(),
+                    full_path: format!("{prefix}{name}"),
+                    is_dir,
+                    change: entry.change,
+                });
+            }
+        }
+        children.sort_by_cached_key(|n| (!n.is_dir, n.name.to_lowercase(), n.name.clone()));
+
+        DiffListing {
+            total_added: self.total_added,
+            total_removed: self.total_removed,
+            total_modified: self.total_modified,
+            total_children: children.len() as u32,
+            children: children.into_iter().skip(offset).take(limit).collect(),
+        }
+    }
+}
+
+/// The most recent `diff_snapshots` result, so opening directories and "Show more" don't
+/// re-run `restic diff`. Keyed by repo + both snapshot ids — snapshot ids are content hashes,
+/// so a cached diff can't go stale. Holds one diff only: a huge one is hundreds of MB of paths,
+/// and DiffPage shows one pair at a time. Dropped on lock (`lock_app`).
+#[derive(Default)]
+pub struct DiffCache(std::sync::Mutex<Option<(String, std::sync::Arc<ParsedDiff>)>>);
+
+impl DiffCache {
+    fn get(&self, key: &str) -> Option<std::sync::Arc<ParsedDiff>> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().filter(|(k, _)| k == key).map(|(_, diff)| diff.clone())
+    }
+
+    fn put(&self, key: String, diff: std::sync::Arc<ParsedDiff>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, diff));
+    }
+
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Returns one page of `path`'s direct children in the diff between two snapshots, plus the
+/// whole diff's totals. DiffPage calls it again for every directory it opens and every "Show
+/// more"; only a `DiffCache` miss runs `restic diff`, takes the repo read guard, or emits a
+/// `diff` task.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // injected State handles + IPC parameters
 pub async fn diff_snapshots(
     app: tauri::AppHandle,
     db: State<'_, AppDb>,
     master_key: State<'_, MasterKey>,
     repo_locks: State<'_, RepoLocks>,
+    diff_cache: State<'_, DiffCache>,
     repo_id: String,
     snapshot_a: String,
     snapshot_b: String,
-) -> Result<DiffResult, String> {
+    path: String,
+    offset: u32,
+    limit: u32,
+) -> Result<DiffListing, String> {
     validate_snapshot_id(&snapshot_a)?;
     validate_snapshot_id(&snapshot_b)?;
     let key = master_key.get()?;
-    let repo = db.get_full_repo(&repo_id, &key)?;
-    let restic_path = super::get_restic_path(&db);
-    let task_ctx = OperationCtx::new(
-        app,
-        TaskKind::Diff,
-        repo_id,
-        Some(format!("{snapshot_a}..{snapshot_b}")),
-        TaskOrigin::Manual,
-        None,
-    );
-    let _rg = repo_locks.read(&repo.path);
-    let result = run_restic_blocking(
-        repo,
-        vec!["diff".into(), snapshot_a.clone(), snapshot_b.clone()],
-        restic_path,
-    )
-    .await;
+    let cache_key = format!("{repo_id}:{snapshot_a}:{snapshot_b}");
 
-    match &result {
-        Ok(_) => task_ctx.finished(),
-        Err(e) => task_ctx.failed(e.clone()),
-    }
-    let stdout = result?;
+    let diff = match diff_cache.get(&cache_key) {
+        Some(diff) => diff,
+        None => {
+            let repo = db.get_full_repo(&repo_id, &key)?;
+            let restic_path = super::get_restic_path(&db);
+            let task_ctx = OperationCtx::new(
+                app,
+                TaskKind::Diff,
+                repo_id,
+                Some(format!("{snapshot_a}..{snapshot_b}")),
+                TaskOrigin::Manual,
+                None,
+            );
+            let _rg = repo_locks.read(&repo.path);
+            let result = run_restic_blocking(
+                repo,
+                vec!["diff".into(), snapshot_a.clone(), snapshot_b.clone()],
+                restic_path,
+            )
+            .await;
 
-    Ok(parse_diff_output(&stdout))
+            match &result {
+                Ok(_) => task_ctx.finished(),
+                Err(e) => task_ctx.failed(e.clone()),
+            }
+            let stdout = result?;
+
+            // Parsing and sorting a multi-million-line diff is real CPU time — keep it off the
+            // shared async workers, like the restic call itself.
+            let diff = tauri::async_runtime::spawn_blocking(move || std::sync::Arc::new(parse_diff_output(&stdout)))
+                .await
+                .map_err(|e| e.to_string())?;
+            diff_cache.put(cache_key, diff.clone());
+            diff
+        }
+    };
+
+    tauri::async_runtime::spawn_blocking(move || diff.listing(&path, offset as usize, limit as usize))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2834,58 +2958,102 @@ mod tests {
         assert!(has_effective_retention(&yearly_only));
     }
 
-    // ── parse_diff_output ────────────────────────────────────────────────────
+    // ── parse_diff_output / ParsedDiff::listing ──────────────────────────────
 
-    #[test]
-    fn parse_diff_output_maps_each_prefix_to_its_change_type() {
-        let stdout = "+  /home/new.txt\n-  /home/gone.txt\nM  /home/changed.txt\nT  /home/retyped.txt\n";
-        let result = parse_diff_output(stdout);
-        assert_eq!(result.total_added, 1);
-        assert_eq!(result.total_removed, 1);
-        assert_eq!(result.total_modified, 2); // M and T both count as "modified"
-        assert_eq!(result.entries.len(), 4);
-        assert_eq!(result.entries[0].change, "added");
-        assert_eq!(result.entries[0].path, "/home/new.txt");
-        assert_eq!(result.entries[1].change, "removed");
-        assert_eq!(result.entries[2].change, "modified");
-        assert_eq!(result.entries[3].change, "modified");
-        assert!(!result.truncated);
+    use super::{DiffChange, DiffNode};
+
+    fn node(name: &str, full_path: &str, is_dir: bool, change: DiffChange) -> DiffNode {
+        DiffNode { name: name.into(), full_path: full_path.into(), is_dir, change }
     }
 
     #[test]
-    fn parse_diff_output_skips_unrecognized_lines() {
-        let stdout = "+  /home/new.txt\nsome unrelated restic banner line\n?  /home/unknown.txt\n";
-        let result = parse_diff_output(stdout);
-        assert_eq!(result.entries.len(), 1);
-        assert_eq!(result.total_added, 1);
-        assert_eq!(result.total_removed, 0);
-        assert_eq!(result.total_modified, 0);
+    fn parse_diff_output_maps_each_modifier_to_its_change_type() {
+        // Real restic layout: the modifier left-aligned in a 5-wide column.
+        let stdout = "+    /home/new.txt\n-    /home/gone.txt\nM    /home/changed.txt\nT    /home/retyped.txt\nM?   /home/bitrot.txt\nU    /home/meta.txt\n";
+        let diff = parse_diff_output(stdout);
+        assert_eq!((diff.total_added, diff.total_removed, diff.total_modified), (1, 1, 4));
+        let listing = diff.listing("/home", 0, 100);
+        let change_of = |name: &str| listing.children.iter().find(|n| n.name == name).unwrap().change;
+        assert_eq!(change_of("new.txt"), DiffChange::Added);
+        assert_eq!(change_of("gone.txt"), DiffChange::Removed);
+        assert_eq!(change_of("changed.txt"), DiffChange::Modified);
+        assert_eq!(change_of("retyped.txt"), DiffChange::Modified);
+        assert_eq!(change_of("bitrot.txt"), DiffChange::Modified);
+        assert_eq!(change_of("meta.txt"), DiffChange::Modified);
+    }
+
+    #[test]
+    fn parse_diff_output_skips_header_stats_and_unrecognized_lines() {
+        let stdout = "comparing snapshot aaaa to bbbb:\n\n+    /home/new.txt\n?    /home/unknown.txt\n\nFiles:           1 new,     0 removed,     0 changed\nAdded:   12 B\n";
+        let diff = parse_diff_output(stdout);
+        assert_eq!((diff.total_added, diff.total_removed, diff.total_modified), (1, 0, 0));
+        assert_eq!(diff.entries.len(), 1);
     }
 
     #[test]
     fn parse_diff_output_trims_path_whitespace() {
-        let result = parse_diff_output("+   /home/padded.txt  \n");
-        assert_eq!(result.entries[0].path, "/home/padded.txt");
+        let diff = parse_diff_output("+   /home/padded.txt  \n");
+        assert_eq!(diff.entries[0].path, "/home/padded.txt");
     }
 
     #[test]
-    fn parse_diff_output_empty_input_is_all_zero_and_not_truncated() {
-        let result = parse_diff_output("");
-        assert_eq!(result.entries.len(), 0);
-        assert_eq!(result.total_added, 0);
-        assert_eq!(result.total_removed, 0);
-        assert_eq!(result.total_modified, 0);
-        assert!(!result.truncated);
+    fn parse_diff_output_keeps_every_entry_past_the_old_500_cap() {
+        let stdout = (0..2000).map(|i| format!("+    /home/file{i}.txt\n")).collect::<String>();
+        let diff = parse_diff_output(&stdout);
+        assert_eq!(diff.total_added, 2000);
+        assert_eq!(diff.listing("/home", 0, usize::MAX).total_children, 2000);
     }
 
     #[test]
-    fn parse_diff_output_caps_entries_at_limit_but_keeps_full_totals() {
-        // DIFF_ENTRY_LIMIT is 500 — feed 501 added lines.
-        let stdout = (0..501).map(|i| format!("+  /home/file{i}.txt\n")).collect::<String>();
-        let result = parse_diff_output(&stdout);
-        assert_eq!(result.entries.len(), 500);
-        assert_eq!(result.total_added, 501);
-        assert!(result.truncated);
+    fn listing_returns_only_direct_children_of_the_requested_dir() {
+        let diff = parse_diff_output("+    /dir/a.txt\n-    /other/b.txt\n+    /dir-sibling.txt\n");
+        assert_eq!(diff.listing("/dir", 0, 100).children, vec![node("a.txt", "/dir/a.txt", false, DiffChange::Added)]);
+        assert!(diff.listing("/nope", 0, 100).children.is_empty());
+    }
+
+    #[test]
+    fn listing_treats_root_as_empty_or_slash() {
+        let diff = parse_diff_output("+    /a.txt\n");
+        assert_eq!(diff.listing("", 0, 100).children, diff.listing("/", 0, 100).children);
+    }
+
+    #[test]
+    fn listing_marks_a_dir_from_deeper_entries_or_restics_trailing_slash() {
+        // `/empty/` has nothing under it — only the trailing slash says it's a directory.
+        let diff = parse_diff_output("+    /dir/nested/file.txt\n+    /empty/\n-    /file.txt\n");
+        assert_eq!(
+            diff.listing("", 0, 100).children,
+            vec![
+                node("dir", "/dir", true, DiffChange::Added),
+                node("empty", "/empty", true, DiffChange::Added),
+                node("file.txt", "/file.txt", false, DiffChange::Removed),
+            ]
+        );
+    }
+
+    #[test]
+    fn listing_rolls_a_dir_up_to_one_shared_change_or_mixed() {
+        let diff = parse_diff_output("+    /same/a\n+    /same/b\n+    /mixed/a\n-    /mixed/b\n");
+        let children = diff.listing("", 0, 100).children;
+        assert_eq!(children[0], node("mixed", "/mixed", true, DiffChange::Mixed));
+        assert_eq!(children[1], node("same", "/same", true, DiffChange::Added));
+    }
+
+    #[test]
+    fn listing_sorts_dirs_first_then_case_insensitively_by_name() {
+        let diff = parse_diff_output("+    /zfile\n+    /Afile\n+    /zdir/x\n+    /Adir/x\n+    /bfile\n");
+        let names: Vec<_> = diff.listing("", 0, 100).children.into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["Adir", "zdir", "Afile", "bfile", "zfile"]);
+    }
+
+    #[test]
+    fn listing_pages_with_offset_and_limit_but_reports_the_full_count_and_totals() {
+        let diff = parse_diff_output("+    /a\n+    /b\n-    /c\nM    /d\n");
+        let page = diff.listing("", 1, 2);
+        assert_eq!(page.total_children, 4);
+        assert_eq!(page.children.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!((page.total_added, page.total_removed, page.total_modified), (2, 1, 1));
+        assert!(diff.listing("", 10, 2).children.is_empty());
     }
 
     // ── mirror queue ─────────────────────────────────────────────────────────

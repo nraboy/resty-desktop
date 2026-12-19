@@ -62,8 +62,7 @@ export default function SnapshotsPage() {
   const [snapshotStats, setSnapshotStats] = useState<SnapshotStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState("");
-  const [compareSource, setCompareSource] = useState<Snapshot | null>(null);
-  const [compareTargetId, setCompareTargetId] = useState("");
+  const [compare, setCompare] = useState<{ aId: string; bId: string } | null>(null);
   const [remoteAutoRefresh, setRemoteAutoRefresh] = useState(false);
   const [settingsReady, setSettingsReady] = useState(false);
   const [indexStatus, setIndexStatus] = useState<Record<string, string>>({});
@@ -399,6 +398,21 @@ export default function SnapshotsPage() {
     setSelectedIds(new Set());
   };
 
+  // Opens the Compare picker on `snap`, preselecting its next-older neighbour (or newer, for the oldest).
+  const openCompare = (snap: Snapshot) => {
+    const idx = snapshots.findIndex((s) => s.id === snap.id);
+    const adjacent = snapshots[idx + 1] ?? snapshots[idx - 1] ?? null;
+    setCompare({ aId: snap.id, bId: adjacent?.id ?? "" });
+  };
+
+  // DiffPage reads A→B as older→newer, so "+" always means added in the newer snapshot.
+  const openDiff = (x: Snapshot, y: Snapshot) => {
+    const [a, b] = new Date(x.time) <= new Date(y.time) ? [x, y] : [y, x];
+    navigate(`/snapshots/${repoId}/diff/${a.id}/${b.id}`, { state: { snapshotA: a, snapshotB: b } });
+  };
+
+  const selectedPair = selectedIds.size === 2 ? snapshots.filter((s) => selectedIds.has(s.id)) : [];
+
   const filtered = useMemo(() => {
     if (!filter) return snapshots;
     const f = filter.toLowerCase();
@@ -537,6 +551,14 @@ export default function SnapshotsPage() {
               <Button variant="secondary" onClick={() => setSelectMode(true)}>
                 Select Multiple
               </Button>
+              <Button
+                variant="secondary"
+                onClick={() => openCompare(snapshots[0])}
+                disabled={snapshots.length < 2}
+                title={snapshots.length < 2 ? "Comparing needs at least two snapshots" : "Compare two snapshots"}
+              >
+                Compare…
+              </Button>
               <Button variant="secondary" onClick={refresh} loading={refreshing}>
                 Refresh
               </Button>
@@ -572,6 +594,14 @@ export default function SnapshotsPage() {
             {hiddenSelected > 0 && ` (${hiddenSelected} hidden by filter)`}
           </span>
           <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              disabled={selectedPair.length !== 2}
+              title={selectedPair.length !== 2 ? "Select exactly two snapshots to compare" : undefined}
+              onClick={() => openDiff(selectedPair[0], selectedPair[1])}
+            >
+              Compare selected
+            </Button>
             {otherRepos.length > 0 && (
               <Button
                 variant="secondary"
@@ -762,6 +792,18 @@ export default function SnapshotsPage() {
                             tone="blue"
                             onClick={() => navigate(`/snapshots/${repoId}/${snap.id}/search`, { state: { snapshot: snap } })}
                             icon={<SearchIcon className="w-4 h-4" />}
+                          />
+                          <ActionButton
+                            label="Diff"
+                            title="Compare with another snapshot"
+                            tone="yellow"
+                            onClick={() => openCompare(snap)}
+                            disabled={snapshots.length < 2}
+                            icon={
+                              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
+                                <path fillRule="evenodd" d="M13.2 2.24a.75.75 0 00.04 1.06l2.1 1.95H6.75a.75.75 0 000 1.5h8.59l-2.1 1.95a.75.75 0 101.02 1.1l3.5-3.25a.75.75 0 000-1.1l-3.5-3.25a.75.75 0 00-1.06.04zm-6.4 8a.75.75 0 00-1.06-.04l-3.5 3.25a.75.75 0 000 1.1l3.5 3.25a.75.75 0 101.02-1.1l-2.1-1.95h8.59a.75.75 0 000-1.5H4.66l2.1-1.95a.75.75 0 00.04-1.06z" clipRule="evenodd" />
+                              </svg>
+                            }
                           />
                           <ActionButton
                             label="Restore"
@@ -1286,13 +1328,7 @@ export default function SnapshotsPage() {
             {
               label: "Compare with…",
               disabled: snapshots.length < 2,
-              onClick: () => {
-                const snap = contextMenu.snap;
-                const idx = snapshots.findIndex((s) => s.id === snap.id);
-                const adjacent = snapshots[idx + 1] ?? snapshots[idx - 1] ?? null;
-                setCompareSource(snap);
-                setCompareTargetId(adjacent?.id ?? "");
-              },
+              onClick: () => openCompare(contextMenu.snap),
             },
             { separator: true },
             ...(indexStatus[contextMenu.snap.id] === "complete"
@@ -1452,46 +1488,40 @@ export default function SnapshotsPage() {
 
       <Modal
         title="Compare Snapshots"
-        open={compareSource !== null}
-        onClose={() => setCompareSource(null)}
+        open={compare !== null}
+        onClose={() => setCompare(null)}
       >
         <p className="text-sm text-gray-300 mb-4">
-          Compare <span className="font-mono text-blue-400">{compareSource?.short_id}</span> against:
+          Pick two snapshots. The older one is the base, so "added" means new in the newer one.
         </p>
-        <div className="relative mb-4">
-          <select
-            value={compareTargetId}
-            onChange={(e) => setCompareTargetId(e.target.value)}
-            className="w-full appearance-none bg-gray-800 border border-gray-700 rounded-md px-3 py-2 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 pr-8"
-          >
-            <option value="" disabled>Select a snapshot…</option>
-            {snapshots
-              .filter((s) => s.id !== compareSource?.id)
-              .map((s) => (
+        {(["aId", "bId"] as const).map((field) => (
+          <div key={field} className="relative mb-4">
+            <select
+              aria-label={field === "aId" ? "Snapshot" : "Compare against"}
+              value={compare?.[field] ?? ""}
+              onChange={(e) => setCompare((prev) => prev && { ...prev, [field]: e.target.value })}
+              className="w-full appearance-none bg-gray-800 border border-gray-700 rounded-md px-3 py-2 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 pr-8"
+            >
+              <option value="" disabled>Select a snapshot…</option>
+              {snapshots.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.short_id} — {formatDate(s.time)} — {s.hostname}
                 </option>
               ))}
-          </select>
-          <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-gray-500"><ChevronDownIcon className="w-4 h-4" /></div>
-        </div>
+            </select>
+            <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-gray-500"><ChevronDownIcon className="w-4 h-4" /></div>
+          </div>
+        ))}
         <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setCompareSource(null)}>Cancel</Button>
+          <Button variant="secondary" onClick={() => setCompare(null)}>Cancel</Button>
           <Button
-            disabled={!compareTargetId}
+            disabled={!compare?.aId || !compare.bId || compare.aId === compare.bId}
             onClick={() => {
-              if (!repoId || !compareSource || !compareTargetId) return;
-              const targetSnap = snapshots.find((s) => s.id === compareTargetId);
-              if (!targetSnap) return;
-              const sourceIsOlder = new Date(compareSource.time) <= new Date(targetSnap.time);
-              const [idA, idB, snapA, snapB] = sourceIsOlder
-                ? [compareSource.id, compareTargetId, compareSource, targetSnap]
-                : [compareTargetId, compareSource.id, targetSnap, compareSource];
-              navigate(
-                `/snapshots/${repoId}/diff/${idA}/${idB}`,
-                { state: { snapshotA: snapA, snapshotB: snapB } }
-              );
-              setCompareSource(null);
+              const a = snapshots.find((s) => s.id === compare?.aId);
+              const b = snapshots.find((s) => s.id === compare?.bId);
+              if (!a || !b) return;
+              openDiff(a, b);
+              setCompare(null);
             }}
           >
             Compare

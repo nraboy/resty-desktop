@@ -110,6 +110,7 @@ pub fn lock_app(app: AppHandle, master_key: State<'_, MasterKey>) -> Result<(), 
         return Err("A purge is running. Stop it or wait for it to finish, then lock.".to_string());
     }
     master_key.clear()?;
+    app.state::<super::snapshot::DiffCache>().clear();
     // Nothing new starts while locked; a backup already running finishes.
     crate::scheduler::cancel_all_queued(&app);
     Ok(())

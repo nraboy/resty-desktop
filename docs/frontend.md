@@ -250,7 +250,7 @@ A `fixed inset-y-0 right-0` overlay drawer, slid in/out with a transform (no ref
 
 ### `types.ts`
 
-Shared TS types: Repository, Snapshot, FileEntry, ResticStats, SnapshotStats, CheckResult, BackupHistoryEntry, BackupQueueSnapshot, BackupRunResult, RestoreProgress, RetentionPolicy, BackupPlan, DiffEntry, DiffResult, NewRepoInput (mirrors repo.rs's NewRepoInput struct), BackupWarning, BackupOutcome, PlanLastRun, DbSize, NotificationSettings, DefaultRetention, Schedule, ExcludeFile, the webhook types (WebhookProvider, WebhookStages, PlanWebhook, WebhookPreview), and the `task` bus contract (TaskEvent, TaskKind, TaskPhase, TaskOrigin, TaskProgress — mirrors tasks.rs); isRemoteRepo() helper; CANCELLED_BACKUP_ERROR sentinel (see snapshot.rs's execute_backup) distinguishing a genuine cancel from a real failure
+Shared TS types: Repository, Snapshot, FileEntry, ResticStats, SnapshotStats, CheckResult, BackupHistoryEntry, BackupQueueSnapshot, BackupRunResult, RestoreProgress, RetentionPolicy, BackupPlan, DiffChange, DiffNode, DiffListing, NewRepoInput (mirrors repo.rs's NewRepoInput struct), BackupWarning, BackupOutcome, PlanLastRun, DbSize, NotificationSettings, DefaultRetention, Schedule, ExcludeFile, the webhook types (WebhookProvider, WebhookStages, PlanWebhook, WebhookPreview), and the `task` bus contract (TaskEvent, TaskKind, TaskPhase, TaskOrigin, TaskProgress — mirrors tasks.rs); isRemoteRepo() helper; CANCELLED_BACKUP_ERROR sentinel (see snapshot.rs's execute_backup) distinguishing a genuine cancel from a real failure
 
 ### `backends.ts`
 
@@ -284,10 +284,6 @@ ThemeProvider + useTheme(); persists to localStorage; applies dark/light/system 
 
 parseCronToSimple/buildCronExpr — pure Simple<->Expert cron helpers, moved out of ScheduleEditPage.tsx (where they were module-private) so they're directly unit-tested (cron.test.ts); round-tripping a parsed expression through buildCronExpr is not byte-identical (zero-padded, e.g. "0 2 * * *" -> "00 02 * * *") — intended, pinned by a test, not a bug
 
-### `difftree.ts`
-
-computeChildren/toSegments — pure tree-building over DiffEntry[] for DiffPage.tsx's directory browser, moved out the same way (where they were module-private) for the same reason (difftree.test.ts)
-
 
 ## pages/
 
@@ -304,6 +300,8 @@ Add/open/duplicate/delete repos (Duplicate, a context-menu item, opens the add m
 **Add/open form polish**: the repository password field is labelled "Repository password" everywhere (add/open/create, edit). A `rest:` URL replaces the freeform credential rows' REST entries with two plain fields, "Server username" and "Server password" (`RestServerLogin`), which read and write the same `RESTIC_REST_USERNAME`/`RESTIC_REST_PASSWORD` rows through the pure `getCredentialValue`/`setCredentialValue` helpers (`backends.ts`) — an existing repo's saved login shows up there unchanged, an emptied field removes its row, the password is kept exactly as typed (see `credentialValue`), and any other stored keys stay in the generic list below (`isRestLoginKey` hides just those two from it). The "+ Add credential" button is not offered for a `rest:` URL — the two fields replace it — but is unchanged for every other backend. Open/Create/Test mark each empty required field in place (`fieldErrors` + `requiredFieldErrors`: red border and a one-line message on Name, the location, or the repository password; cleared as the user edits that field). A one-line summary naming every missing field ("Missing required fields: Name, Repository password.") sits beside the buttons, because Name is at the top of the dialog and scrolls out of view in a short window — without it, clicking Open with Name empty looked like nothing happened; Name is also focused (scrolled into view) when it's the empty one. Test Connection doesn't require a name.
 
 ### `SnapshotsPage.tsx`
+
+**Compare**: four ways in — the row's "Diff" action, the header's "Compare…" (newest snapshot vs. the one before it), the context menu's "Compare with…" (all three open one two-picker modal preselecting the snapshot and its next-older neighbour), and "Compare selected" in the selection banner, enabled at exactly two. Every path goes through `openDiff`, which orders the pair older→newer. The row label is "Diff", not "Compare", so six labelled actions still fit at `wide` (1536px) without squeezing Host below the layout test's floor.
 
 **Filter × multi-select**: selection survives filter changes, so the selection banner and the multi-delete/copy confirmations say how many selected snapshots the filter hides. A filter that matches nothing shows "No matching snapshots", not the first-backup empty state.
 
@@ -332,7 +330,7 @@ File search across every indexed snapshot in a repo at /snapshots/:repoId/search
 
 ### `DiffPage.tsx`
 
-Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; client-side tree from flat entries; clicking a folder row opens it (#65); summary bar; restore from diff; truncation warning
+Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; fetches one directory's children at a time from `diff_snapshots` (the backend keeps the whole diff, so there's no entry cap — see docs/restic.md), 500 rows per page with "Show N more" for a huge directory; a response for a directory the user has already left is dropped; clicking a folder row opens it (#65); summary bar; restore from diff
 
 ### `BackupPlansPage.tsx`
 

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ActiveIndexBatchStatus, AppendOnlyProbe, AutoUnlockResult, BackupHistoryEntry, BackupPlan, BackupQueueSnapshot, BackupWarning, CheckResult, DbSize, DefaultRetention, DiffResult, ExportSummary, FileEntry, ImportPreview, IndexProgress, NewRepoInput, NotificationSettings, PlanLastRun, PurgeCheck, PurgeOutcome, PurgeSummary, Repository, RepoFileHit, ResticStats, RetentionPolicy, Schedule, Snapshot, SnapshotStats, WebhookPreview, WebhookProvider } from "./types";
+import type { ActiveIndexBatchStatus, AppendOnlyProbe, AutoUnlockResult, BackupHistoryEntry, BackupPlan, BackupQueueSnapshot, BackupWarning, CheckResult, DbSize, DefaultRetention, DiffListing, ExportSummary, FileEntry, ImportPreview, IndexProgress, NewRepoInput, NotificationSettings, PlanLastRun, PurgeCheck, PurgeOutcome, PurgeSummary, Repository, RepoFileHit, ResticStats, RetentionPolicy, Schedule, Snapshot, SnapshotStats, WebhookPreview, WebhookProvider } from "./types";
 
 // ── auth ──────────────────────────────────────────────────────────────────
 
@@ -287,8 +287,12 @@ export const cancelMirror = (operationId: string): Promise<void> =>
 export const cancelBackup = (operationId: string): Promise<void> =>
   invoke("cancel_backup", { operationId });
 
-export const diffSnapshots = (repoId: string, snapshotA: string, snapshotB: string): Promise<DiffResult> =>
-  invoke("diff_snapshots", { repoId, snapshotA, snapshotB });
+/** One page of `path`'s direct children in the A→B diff. Only the first call for a pair runs
+ *  `restic diff`; the backend keeps the parsed result for the following directories/pages. */
+export const diffSnapshots = (
+  repoId: string, snapshotA: string, snapshotB: string, path: string, offset: number, limit: number,
+): Promise<DiffListing> =>
+  invoke("diff_snapshots", { repoId, snapshotA, snapshotB, path, offset, limit });
 
 export const forgetByPlan = (
   repoId: string,

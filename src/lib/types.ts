@@ -371,17 +371,23 @@ export interface CheckResult {
   duration_seconds: number;
 }
 
-export interface DiffEntry {
-  path: string;
-  change: "added" | "removed" | "modified";
+export type DiffChange = "added" | "removed" | "modified" | "mixed";
+
+/** One direct child of the directory DiffPage is showing (snapshot.rs's DiffNode). */
+export interface DiffNode {
+  name: string;
+  fullPath: string;
+  isDir: boolean;
+  change: DiffChange;
 }
 
-export interface DiffResult {
-  entries: DiffEntry[];
+/** The whole diff's totals plus one page of one directory's children (snapshot.rs's DiffListing). */
+export interface DiffListing {
   totalAdded: number;
   totalRemoved: number;
   totalModified: number;
-  truncated: boolean;
+  children: DiffNode[];
+  totalChildren: number;
 }
 
 export interface RetentionPolicy {

@@ -94,7 +94,18 @@
       queued: [{ operationId: "run-2", planId: plans[0].id, planName: plans[0].name, repoId: plans[0].repoId, origin: "scheduler", priority: false }],
     }),
     list_files: () => files, search_snapshot_files: () => files, search_repo_files: () => files.map((f) => ({ ...f, snapshotId: snapshots[0].id, snapshotShortId: snapshots[0].short_id })),
-    diff_snapshots: () => ({ entries: files.map((f, i) => ({ path: f.path, change: ["added", "removed", "modified"][i % 3] })), totalAdded: 2, totalRemoved: 2, totalModified: 2, truncated: false }),
+    // One directory's children per call, derived from the flat `files` fixture; totalChildren is
+    // padded so the "Show more" footer renders and gets measured too.
+    diff_snapshots: (a) => {
+      const prefix = `${(a.path || "").replace(/\/$/, "")}/`;
+      const children = new Map();
+      files.forEach((f, i) => {
+        if (!f.path.startsWith(prefix)) return;
+        const [name, ...deeper] = f.path.slice(prefix.length).split("/");
+        if (!children.has(name)) children.set(name, { name, fullPath: prefix + name, isDir: deeper.length > 0 || f.type === "dir", change: ["added", "removed", "modified"][i % 3] });
+      });
+      return { totalAdded: 2, totalRemoved: 2, totalModified: 2, children: [...children.values()], totalChildren: children.size + 1200 };
+    },
     get_snapshot_stats: () => ({ totalSize: 123456789, totalFileCount: 4242 }),
     get_purge_summary: () => ({
       rules: [...plans[0].excludes.filter((e) => !e.startsWith("#")), "Exclude file: " + plans[0].excludeFiles[0].path],

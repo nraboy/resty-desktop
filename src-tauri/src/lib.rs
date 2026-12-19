@@ -479,6 +479,7 @@ pub fn run() {
             app.manage(cache::CleanupHandle::new());
             app.manage(cache::RestoreHandle::new());
             app.manage(cache::IndexHandle::new());
+            app.manage(snapshot::DiffCache::default());
             app.manage(repo_locks::RepoLocks::new());
 
             app.manage(TrayState(Mutex::new(Tray::default())));
