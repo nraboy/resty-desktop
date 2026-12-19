@@ -615,6 +615,31 @@ impl PruneHandle {
     }
 }
 
+/// App-state handle for "Purge Excluded Files" (commands/purge.rs). One flag covers both the
+/// dry run and the real run, since the dialog that drives them is one-at-a-time. While it's
+/// set, locking and quitting are refused (`PurgeHandle::is_running`).
+pub struct PurgeHandle {
+    pub child: Arc<Mutex<Option<std::process::Child>>>,
+    pub cancelled: Arc<std::sync::atomic::AtomicBool>,
+    pub busy: std::sync::atomic::AtomicBool,
+    pub current_task: TaskSlot,
+}
+
+impl PurgeHandle {
+    pub fn new() -> Self {
+        Self {
+            child: Arc::new(Mutex::new(None)),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            busy: std::sync::atomic::AtomicBool::new(false),
+            current_task: new_task_slot(),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.busy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// App-state handle for the "Clean Orphaned Data" button (`clean_cache`). Unlike
 /// every other handle in this file, cleanup never shells out to restic — there's no
 /// child process to track or kill, so `cancelled` alone is the entire cancel path,

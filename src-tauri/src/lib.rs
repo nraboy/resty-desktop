@@ -6,7 +6,7 @@ mod scheduler;
 mod tasks;
 
 use commands::{
-    auth, backup_plan, browse, cache, notify, portal, repo, repo_locks, rest_probe, schedule, snapshot, transfer,
+    auth, backup_plan, browse, cache, notify, portal, purge, repo, repo_locks, rest_probe, schedule, snapshot, transfer,
     webhook,
 };
 use rusqlite::Connection;
@@ -43,6 +43,18 @@ struct Tray {
 struct TrayState(Mutex<Tray>);
 
 static TRAY_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Refuses a quit while a purge (or its dry run) is running: brings the window up and has the
+/// frontend say why. Returns true if the quit must not happen. An OS shutdown or force-kill
+/// can't be stopped; running the purge again finishes the job.
+fn refuse_quit_during_purge(app: &tauri::AppHandle) -> bool {
+    if !app.state::<cache::PurgeHandle>().is_running() {
+        return false;
+    }
+    show_window(app);
+    app.emit("purge:quit-blocked", ()).ok();
+    true
+}
 
 fn show_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
@@ -274,7 +286,7 @@ fn build_tray(app: &tauri::AppHandle, unlocked: bool) -> Result<(tauri::tray::Tr
                 // Deliberately does not call show_window — locking from the tray must be
                 // able to leave a hidden session hidden (see build_tray_menu's doc comment).
                 app.emit("menu:lock-app", ()).ok();
-            } else if id == format!("tray_quit_{gen}") {
+            } else if id == format!("tray_quit_{gen}") && !refuse_quit_during_purge(app) {
                 app.exit(0);
             }
         })
@@ -461,6 +473,7 @@ pub fn run() {
             app.manage(cache::MirrorHandle::new());
             app.manage(backup_queue::BackupQueue::new());
             app.manage(cache::PruneHandle::new());
+            app.manage(cache::PurgeHandle::new());
             app.manage(cache::CleanupHandle::new());
             app.manage(cache::RestoreHandle::new());
             app.manage(cache::IndexHandle::new());
@@ -508,6 +521,9 @@ pub fn run() {
                             let _ = win.hide();
                             #[cfg(target_os = "macos")]
                             let _ = app_handle.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        } else if refuse_quit_during_purge(&app_handle) {
+                            // Closing the window quits the app when the tray is off.
+                            api.prevent_close();
                         }
                     }
                 });
@@ -558,7 +574,7 @@ pub fn run() {
                 "import" => { app.emit("menu:import", ()).ok(); }
                 "export" => { app.emit("menu:export", ()).ok(); }
                 "source_github" => { app.emit("menu:source-github", ()).ok(); }
-                "quit" => { app.exit(0); }
+                "quit" if !refuse_quit_during_purge(app) => { app.exit(0); }
                 _ => {}
             }
         })
@@ -621,6 +637,10 @@ pub fn run() {
             repo::prune_all_repos,
             repo::prune_repo,
             repo::cancel_prune,
+            purge::get_purge_summary,
+            purge::check_purge,
+            purge::run_purge,
+            purge::cancel_purge,
             repo::check_full_disk_access,
             repo::open_full_disk_access_settings,
             // snapshots

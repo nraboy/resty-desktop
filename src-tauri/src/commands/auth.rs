@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Manager, State};
 
-use super::cache::{AppDb, MasterKey};
+use super::cache::{AppDb, MasterKey, PurgeHandle};
 use super::crypto;
 use super::keychain;
 use super::repo::{set_launch_at_login, unlock_quietly};
@@ -105,6 +105,10 @@ pub async fn unlock_app(
 // `(async)`: keeps the history writes for cancelled backups off the main thread.
 #[tauri::command(async)]
 pub fn lock_app(app: AppHandle, master_key: State<'_, MasterKey>) -> Result<(), String> {
+    // Locking would take down the dialog that owns the purge, leaving nothing to stop it with.
+    if app.state::<PurgeHandle>().is_running() {
+        return Err("A purge is running. Stop it or wait for it to finish, then lock.".to_string());
+    }
     master_key.clear()?;
     // Nothing new starts while locked; a backup already running finishes.
     crate::scheduler::cancel_all_queued(&app);

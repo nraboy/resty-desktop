@@ -279,7 +279,7 @@ export const MIRROR_ALREADY_ACTIVE_ERROR = "MirrorAlreadyActive";
 export type TaskKind =
   | "backup" | "restore" | "restorePath" | "copy" | "mirror" | "prune"
   | "forget" | "retention" | "tag" | "check" | "diff" | "index" | "unlock" | "stats"
-  | "testConnection" | "browse" | "init" | "cleanup";
+  | "testConnection" | "browse" | "init" | "cleanup" | "purgeCheck" | "purge";
 export type TaskPhase =
   | "pending" | "started" | "progress" | "cancelling" | "cancelled" | "finished" | "failed";
 // "pending" (queued, not yet running) is emitted by "Index All" batches waiting
@@ -314,6 +314,44 @@ export interface TaskEvent {
   /** Only on a finished `backup`: true when no post-backup `forget` op will follow. */
   retentionSkipped?: boolean;
   at: number;
+}
+
+export interface SkippedRule {
+  rule: string;
+  reason: string;
+  /** The rest of the rule is still applied. */
+  partial: boolean;
+}
+
+/** What the purge dialog shows before anything runs (`get_purge_summary`). */
+export interface PurgeSummary {
+  rules: string[];
+  skipped: SkippedRule[];
+  scopeKind: "tags" | "paths";
+  scopedCount: number;
+  totalCount: number;
+  blockedReason: string | null;
+}
+
+/** A dry run's report. `changedIds` + `fingerprint` go back to `run_purge`. */
+export interface PurgeCheck {
+  /** How many snapshots were read. */
+  scanned: number;
+  /** The ones with a match — all the purge rewrites. */
+  changedIds: string[];
+  fingerprint: string;
+  emptied: number;
+  removedPaths: string[];
+  removedTotal: number;
+}
+
+export interface PurgeOutcome {
+  changed: number;
+  emptied: number;
+  scanned: number;
+  skippedMissing: number;
+  pruned: boolean;
+  pruneError: string | null;
 }
 
 export interface CheckResult {

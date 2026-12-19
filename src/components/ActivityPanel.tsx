@@ -97,7 +97,7 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
   const {
     indexing, backupQueue, backupProgress, activePrune, activeCleanup, upcoming, recentLogs, statsRefreshing,
     activeIndexBatches, activeSnapshotIndexes, activeMirrors, indexBatchRepoNames,
-    statsRefreshAllProgress, activeRetentions,
+    statsRefreshAllProgress, activeRetentions, activePurge,
   } = useActivity();
   const panelRef = useRef<HTMLElement>(null);
 
@@ -125,7 +125,7 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
   // derive from the same counter, so they can't disagree. Includes queued batches/mirrors.
   const hasActive = activeTaskCount({
     indexing, backupQueue, activePrune, activeCleanup, statsRefreshing, activeIndexBatches,
-    activeSnapshotIndexes, activeMirrors, activeRetentions, statsRefreshAllProgress,
+    activeSnapshotIndexes, activeMirrors, activeRetentions, activePurge, statsRefreshAllProgress,
   }) > 0;
 
   const runningBackup = backupQueue.running;
@@ -376,6 +376,26 @@ export default function ActivityPanel({ open, onClose }: ActivityPanelProps) {
                     : activePrune.itemsTotal > 0
                     ? `${activePrune.itemsDone} / ${activePrune.itemsTotal} repos`
                     : "Pruning…"}
+                </p>
+              </div>
+            )}
+            {activePurge && (
+              <div className="space-y-2">
+                {/* No Stop: the purge dialog, which can't be closed while this runs, owns it. */}
+                <p className="text-sm text-gray-200 truncate">
+                  {activePurge.mode === "check" ? "Checking excluded files" : "Purging excluded files"}
+                  {indexBatchRepoNames[activePurge.repoId] ? ` — ${indexBatchRepoNames[activePurge.repoId]}` : ""}
+                </p>
+                <ProgressBar
+                  indeterminate={activePurge.pruning || activePurge.itemsTotal === 0}
+                  percent={(activePurge.itemsDone / Math.max(1, activePurge.itemsTotal)) * 100}
+                />
+                <p className="text-xs text-gray-500">
+                  {activePurge.pruning
+                    ? "Reclaiming space…"
+                    : activePurge.itemsTotal > 0
+                    ? `${activePurge.itemsDone} / ${activePurge.itemsTotal} snapshots`
+                    : "Preparing…"}
                 </p>
               </div>
             )}

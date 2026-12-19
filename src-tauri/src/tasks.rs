@@ -53,6 +53,12 @@ pub enum TaskKind {
     /// orphaned cache rows aren't scoped to one repository. Consumers that key off
     /// `repoId` must not assume this kind carries a real one.
     Cleanup,
+    /// The dry run behind "Purge Excluded Files…" (commands/purge.rs). Per repo; `targetId`
+    /// is the plan ID.
+    PurgeCheck,
+    /// The real run: `rewrite --forget`, then the optional prune (a progress event labelled
+    /// "prune"). Per repo; `targetId` is the plan ID.
+    Purge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

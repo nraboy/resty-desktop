@@ -51,7 +51,7 @@ write guard and before spawning the child — `write()`'s wait has no cancellati
 without this a Stop click during that wait would leave an unkillable orphaned `restic prune`
 running while the app reported "Cancelled". A second, narrower race exists at the moment the
 child is stored: a concurrent `cancel_prune` between `spawn()` returning and the child landing in
-`PruneHandle::child` would see `None` and no-op. `run_one_prune_attempt`'s polling loop makes its
+`PruneHandle::child` would see `None` and no-op. `run_cancellable_attempt`'s polling loop makes its
 own kill attempt the moment it observes `cancelled`, closing the gap regardless of which side of
 the race fired (killing an already-exited child is a harmless no-op).
 
@@ -59,7 +59,7 @@ the race fired (killing an already-exited child is a harmless no-op).
 (restic CLI, Backrest, another Resty Desktop instance) genuinely holding the repo's real restic
 lock. Every write path retries through the pure `repo::lock_retry_step`: `delete_snapshot`/
 `tag_snapshot` via `run_restic_blocking_retrying_on_lock`, `prune_repo`/`prune_all_repos` via
-`run_prune_retrying_on_lock` (which wraps `run_one_prune_attempt`), and `apply_retention`. On
+`run_prune_retrying_on_lock` (which wraps `run_cancellable_attempt`), and `apply_retention`. On
 restic's own "already locked" error the first retry is preceded by one stale-lock `restic unlock`,
 then up to `LOCK_RETRIES` (2) retries 2s apart before the error surfaces; `execute_backup` gets
 one unlock plus one re-run, on exit 11 only. See docs/restic.md "Stale locks" for the full policy.
@@ -72,6 +72,22 @@ pairing — it can't introduce a new failure, only leave one collision un-preven
 "complete" this by making readers wait for writers too — a slow exclusive op on a large/remote
 repo would then make snapshot listings and stats hang, a worse regression than the rare
 collision this registry exists to prevent.
+
+## Purge excluded files (issue #67)
+
+`PurgeHandle` (child, cancelled, busy, current_task) allows one check **or** purge app-wide.
+
+- The dry run takes a **read** guard (restic takes no lock for it). The real run takes the
+  **write** guard and holds it through the optional prune.
+- The wait for the write guard is raced against Stop (`tokio::select!`): the dialog can't be
+  closed, so a long backup mustn't leave Stop dead. `RepoLocks::write` claims nothing until it
+  succeeds, so dropping it is safe.
+- It shares prune's cancellable runner, `run_cancellable_retrying_on_lock` (repo.rs). With no line
+  sink stdout stays null, which is prune's behavior (`prune_still_runs_exactly_prune`).
+- **Lock and quit are refused while it runs** (unlike prune, which carries on): the dialog that
+  owns the purge would disappear. `lock_app` returns an error; the menu Quit (Cmd+Q), tray Quit
+  and window close with the tray off go through `refuse_quit_during_purge` (lib.rs). An OS
+  shutdown, force-kill, or macOS Dock "Quit" isn't intercepted; running the purge again finishes.
 
 ## The backup queue (issue #60)
 
@@ -203,7 +219,7 @@ unambiguous — a *running* mirror is killed immediately, a *queued* one never s
 
 **Coverage:** every restic-shelling operation is wired, including the click-bounded metadata reads
 (`refresh_repo_stats` — via the shared `fetch_and_cache_stats` helper, `not` the outer command —
-`get_snapshot_stats`, `test_repo_connection`, `list_files`). Three categories are excluded:
+`get_snapshot_stats`, `test_repo_connection`, `list_files`). Four categories are excluded:
 - **Not real restic operations at all** — `list_snapshots` (`AppDb::get_snapshots_vec`, pure cached
   DB read), `get_snapshot_index_status` (sync DB read), and `get_repo_stats` (sync, cache-only DB
   read — no restic call, ever, not even a fallback on a miss; see its doc comment in repo.rs for
@@ -212,6 +228,9 @@ unambiguous — a *running* mirror is killed immediately, a *queued* one never s
   on a cache miss — harmless normally, but "Clear All Cache" wipes every repo's cached stats at
   once, so the very next mount silently refreshed all of them, contradicting stats' manual-only
   design). Nothing runs that a task could represent in any of the three.
+- **A dialog's own loading step** — `get_purge_summary` runs restic (the reachability check and a
+  scoped `snapshots --json`) while the purge dialog shows its spinner; closing the dialog is free,
+  so there's nothing to track. The check and the purge themselves are on the bus.
 - **Continuous background work, not user-bounded** — `cache_warmer`'s `refresh_all_snapshots` tick
   (runs automatically every 60s, forever, per eligible repo, for as long as the app is open). Unlike
   every other wired operation this isn't bounded by a user action, so it was kept off the bus to
@@ -244,10 +263,10 @@ would immediately abandon — the real guard is still inside `run_cleanup`. The 
 distinguish `origin` for this kind — `reduceCleanup` treats a `Background`-originated run
 identically to a `Manual` one, including a working Stop button either way.
 
-**Frontend scope — nine stateful consumers so far (`stats`, `index`'s per-snapshot lifecycle,
+**Frontend scope — ten stateful consumers so far (`stats`, `index`'s per-snapshot lifecycle,
 `index`'s batch-level progress, standalone manual snapshot indexes' `activeSnapshotIndexes`, the
 backup progress, `prune`'s `activePrune` row, mirror's `activeMirrors`,
-cleanup's `activeCleanup` row, and standalone retention's `activeRetentions`); everything else still emits into the void.**
+cleanup's `activeCleanup` row, standalone retention's `activeRetentions`, and purge's `activePurge`); everything else still emits into the void.**
 `src/lib/types.ts`
 mirrors the envelope (`TaskEvent`, `TaskKind`, `TaskPhase`,
 `TaskOrigin`, `TaskProgress`) so a consumer has a ready-made contract. `ActivityProvider`

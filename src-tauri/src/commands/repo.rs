@@ -378,7 +378,15 @@ pub fn run_restic_with_path(
     args: Vec<&str>,
     restic_path: &str,
 ) -> Result<String, String> {
-    let output = one_shot_command(repo, args, restic_path)
+    command_output(repo, one_shot_command(repo, args, restic_path), restic_path)
+}
+
+fn command_output(
+    repo: &FullRepository,
+    mut cmd: std::process::Command,
+    restic_path: &str,
+) -> Result<String, String> {
+    let output = cmd
         .output()
         .map_err(|e| super::restic_spawn_error(restic_path, &e))?;
     if output.status.success() {
@@ -392,6 +400,24 @@ pub fn run_restic_with_path(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ))
     }
+}
+
+/// `run_restic_blocking` with `RESTIC_HOST` removed from the environment, for the purge's
+/// snapshot listings: restic uses that variable as a default `--host` filter, which would
+/// silently narrow which snapshots are listed.
+pub(crate) async fn run_restic_unfiltered_blocking(
+    repo: FullRepository,
+    args: Vec<String>,
+    restic_path: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut cmd = one_shot_command(&repo, arg_refs, &restic_path);
+        cmd.env_remove("RESTIC_HOST");
+        command_output(&repo, cmd, &restic_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// How long a remote connection test waits before giving up. restic retries an
@@ -438,10 +464,11 @@ pub(crate) fn check_reachable(
     repo: &FullRepository,
     restic_path: &str,
     timeout: std::time::Duration,
+    what: &str,
 ) -> Result<(), String> {
     run_restic_bounded(repo, vec!["cat", "config", "--no-lock"], restic_path, timeout, false)
         .map(|_| ())
-        .map_err(|e| format!("Could not open the repository, so retention was not run.\n{e}"))
+        .map_err(|e| format!("Could not open the repository, so {what} was not run.\n{e}"))
 }
 
 /// Runs restic, killing it at `timeout`, or with `fail_fast` at its first retry line.
@@ -1065,41 +1092,86 @@ pub fn get_restic_version(db: State<'_, AppDb>) -> Result<String, String> {
     }
 }
 
-/// Outcome of one `restic prune` attempt (see `run_one_prune_attempt`).
-enum PruneAttempt {
+/// Outcome of one cancellable restic run (see `run_cancellable_attempt`).
+pub(crate) enum ResticAttempt {
     Success,
     Cancelled,
     Failed(String),
 }
 
-/// One spawn-poll-capture attempt of `restic prune` against `full`, respecting
-/// `prune_handle.cancelled` throughout via responsive `try_wait` polling — factored out here so
-/// both call sites, and the retry-on-"already locked" loop each wraps around it, share one
-/// implementation instead of duplicating this logic twice. Captures stderr (previously
-/// discarded via `Stdio::null()`) so a failure can actually be inspected for "already locked"
-/// — and, as a side benefit, callers now get restic's real error text instead of a generic
-/// "Prune failed".
-async fn run_one_prune_attempt(
-    restic_path: &str,
-    full: &FullRepository,
-    prune_handle: &PruneHandle,
-) -> Result<PruneAttempt, String> {
-    use std::io::{BufReader, Read};
+/// Receives each stdout line of a cancellable run, on the reader thread.
+pub(crate) type LineSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The fully-configured `Command` for a cancellable run. stdout and stderr are set by the caller.
+/// `RESTIC_HOST` is removed because `rewrite` uses it as a default `--host` filter; `prune` has
+/// no such filter, so this changes nothing for it.
+fn build_cancellable_command(restic_path: &str, full: &FullRepository, args: &[&str]) -> std::process::Command {
     let mut cmd = std::process::Command::new(restic_path);
-    cmd.arg("prune").env("RESTIC_REPOSITORY", &full.path);
+    cmd.args(args).env("RESTIC_REPOSITORY", &full.path);
     apply_backend_env(&mut cmd, &full.credentials);
     apply_repo_password(&mut cmd, &full.password);
     apply_tls_flags(&mut cmd, full);
-    let mut child = cmd
+    cmd.env_remove("RESTIC_HOST")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
         .no_console()
-        .augment_path()
+        .augment_path();
+    cmd
+}
+
+/// Reads stdout line by line into `sink`. Raw bytes per line, converted lossily: a non-UTF-8
+/// file name must not end the read and drop the pipe. The returned channel reports EOF.
+fn spawn_line_reader(stdout: std::process::ChildStdout, sink: LineSink) -> tokio::sync::oneshot::Receiver<()> {
+    use std::io::BufRead;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut raw = Vec::new();
+        loop {
+            raw.clear();
+            match reader.read_until(b'\n', &mut raw) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => sink(String::from_utf8_lossy(&raw).trim_end_matches(['\n', '\r'])),
+            }
+        }
+        let _ = tx.send(());
+    });
+    rx
+}
+
+/// One spawn-poll-capture attempt of a long restic command (`prune`, `rewrite`) against `full`,
+/// respecting `cancelled` throughout via responsive `try_wait` polling — factored out here so
+/// every call site, and the retry-on-"already locked" loop each wraps around it, share one
+/// implementation. Captures stderr so a failure can be inspected for "already locked" and the
+/// caller gets restic's real error text. `on_line: None` discards stdout. `what` names the
+/// operation in the fallback error messages.
+pub(crate) async fn run_cancellable_attempt(
+    restic_path: &str,
+    full: &FullRepository,
+    args: &[&str],
+    child_slot: &std::sync::Mutex<Option<std::process::Child>>,
+    cancelled: &std::sync::atomic::AtomicBool,
+    on_line: Option<LineSink>,
+    what: &str,
+) -> Result<ResticAttempt, String> {
+    use std::io::{BufReader, Read};
+
+    let mut child = build_cancellable_command(restic_path, full, args)
+        .stdout(if on_line.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| super::restic_spawn_error(restic_path, &e))?;
 
+    let stdout_done = match on_line {
+        Some(sink) => Some(spawn_line_reader(
+            child.stdout.take().ok_or("failed to capture restic stdout")?,
+            sink,
+        )),
+        None => None,
+    };
     let stderr = child.stderr.take().ok_or("failed to capture restic stderr")?;
     let stderr_thread = std::thread::spawn(move || {
         let mut s = String::new();
@@ -1108,21 +1180,21 @@ async fn run_one_prune_attempt(
     });
 
     {
-        let mut guard = prune_handle.child.lock().map_err(|e| e.to_string())?;
+        let mut guard = child_slot.lock().map_err(|e| e.to_string())?;
         *guard = Some(child);
     }
 
     let status = loop {
-        if prune_handle.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-            // A concurrent cancel_prune's own kill() may have raced the child being stored
+        if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+            // A concurrent cancel command's own kill() may have raced the child being stored
             // above and seen `None` in the guard (no-op'd) if cancellation landed between
             // spawn() returning and this function's own store completing. Without our own kill
             // attempt here, the guard-clear right below would silently DROP a still-live
             // std::process::Child — Child::drop() does not kill the OS process — orphaning a
-            // `restic prune` that keeps running (and keeps holding the repo's exclusive lock)
+            // restic process that keeps running (and keeps holding the repo's exclusive lock)
             // while the UI already reports this as cancelled. Killing an already-exited/already
             // -killed child is a harmless no-op, so it's safe to always attempt this here.
-            if let Ok(mut guard) = prune_handle.child.lock() {
+            if let Ok(mut guard) = child_slot.lock() {
                 if let Some(ref mut c) = *guard {
                     let _ = c.kill();
                 }
@@ -1134,11 +1206,11 @@ async fn run_one_prune_attempt(
             // same-host liveness check is concerned, which can fool restic's own stale-lock
             // detection into believing the lock's owning process is still running — so the
             // `unlock` call below silently no-ops and the repo stays exclusively locked for
-            // the next prune attempt. Poll (non-blockingly) until the process is actually
+            // the next attempt. Poll (non-blockingly) until the process is actually
             // reaped before proceeding.
             loop {
                 let reaped = {
-                    let mut guard = prune_handle.child.lock().map_err(|e| e.to_string())?;
+                    let mut guard = child_slot.lock().map_err(|e| e.to_string())?;
                     match *guard {
                         Some(ref mut c) => c.try_wait().map_err(|e| e.to_string())?.is_some(),
                         None => true,
@@ -1152,7 +1224,7 @@ async fn run_one_prune_attempt(
             break None;
         }
         let maybe_status = {
-            let mut guard = prune_handle.child.lock().map_err(|e| e.to_string())?;
+            let mut guard = child_slot.lock().map_err(|e| e.to_string())?;
             if let Some(ref mut c) = *guard {
                 c.try_wait().map_err(|e| e.to_string())?
             } else {
@@ -1166,47 +1238,56 @@ async fn run_one_prune_attempt(
     };
 
     {
-        let mut guard = prune_handle.child.lock().map_err(|e| e.to_string())?;
+        let mut guard = child_slot.lock().map_err(|e| e.to_string())?;
         *guard = None;
     }
 
     let captured_stderr = stderr_thread.join().unwrap_or_default();
+    // Bounded, unlike stderr's join: an `rclone:` helper can keep an inherited pipe open.
+    if let Some(done) = stdout_done {
+        let _ = tokio::time::timeout(READER_DRAIN_TIMEOUT, done).await;
+    }
 
-    if prune_handle.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
-        // A read-only repo never reaches run_one_prune_attempt (ensure_writable refuses
-        // prune_repo/prune_all_repos first), so no lock was ever taken — no unlock needed.
+    if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        // A read-only repo never reaches here (every caller checks `ensure_can_delete` first),
+        // so the unlock never runs against one.
         // Clone the whole repo (not a hand-rebuilt literal) so backend credentials ride
         // along — see `unlock_quietly`'s doc comment on why that matters.
         let _ = run_restic_blocking(full.clone(), vec!["unlock".to_string()], restic_path.to_string()).await;
-        return Ok(PruneAttempt::Cancelled);
+        return Ok(ResticAttempt::Cancelled);
     }
 
-    let status = status.ok_or_else(|| "Prune ended unexpectedly".to_string())?;
+    let status = status.ok_or_else(|| format!("{what} ended unexpectedly"))?;
     if status.success() {
-        Ok(PruneAttempt::Success)
+        Ok(ResticAttempt::Success)
     } else {
         let msg = captured_stderr.trim();
-        let msg = if msg.is_empty() { "Prune failed".to_string() } else { msg.to_string() };
-        Ok(PruneAttempt::Failed(backends::append_rest_hint(&full.path, full.insecure_tls, msg)))
+        let msg = if msg.is_empty() { format!("{what} failed") } else { msg.to_string() };
+        Ok(ResticAttempt::Failed(backends::append_rest_hint(&full.path, full.insecure_tls, msg)))
     }
 }
 
-/// Runs `run_one_prune_attempt`, retrying up to `LOCK_RETRIES` times on restic's "already
+/// Runs `run_cancellable_attempt`, retrying up to `LOCK_RETRIES` times on restic's "already
 /// locked" error — `RepoLocks` only coordinates this app's own operations, not an external
 /// restic/Backrest/other-computer process (see CLAUDE.md's Concurrency section). The first
 /// retry is preceded by a stale-lock `restic unlock` (see `lock_retry_step`); a lock error
 /// that survives gets `LOCK_FAILURE_PREFIX`. A cancel before any re-attempt returns
-/// `Err("Cancelled")`, matching every other cancel path in the two prune commands.
-async fn run_prune_retrying_on_lock(
+/// `Err("Cancelled")`, matching every other cancel path in the callers.
+pub(crate) async fn run_cancellable_retrying_on_lock(
     restic_path: &str,
     full: &FullRepository,
-    prune_handle: &PruneHandle,
-) -> Result<PruneAttempt, String> {
-    let cancelled = || prune_handle.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-    let mut outcome = run_one_prune_attempt(restic_path, full, prune_handle).await?;
+    args: &[&str],
+    child_slot: &std::sync::Mutex<Option<std::process::Child>>,
+    cancelled: &std::sync::atomic::AtomicBool,
+    on_line: Option<LineSink>,
+    what: &str,
+) -> Result<ResticAttempt, String> {
+    let is_cancelled = || cancelled.load(std::sync::atomic::Ordering::SeqCst);
+    let mut outcome =
+        run_cancellable_attempt(restic_path, full, args, child_slot, cancelled, on_line.clone(), what).await?;
     let mut retries = 0;
     loop {
-        let is_lock = matches!(&outcome, PruneAttempt::Failed(msg) if is_lock_error(msg));
+        let is_lock = matches!(&outcome, ResticAttempt::Failed(msg) if is_lock_error(msg));
         match lock_retry_step(retries, is_lock, LOCK_RETRIES) {
             LockRetry::GiveUp => break,
             LockRetry::UnlockStaleThenRetry => {
@@ -1220,16 +1301,36 @@ async fn run_prune_retrying_on_lock(
         retries += 1;
         // A cancel during the unlock or the sleep must stop us from spawning another
         // attempt — same reasoning as the cancellation checks before the first one.
-        if cancelled() {
+        if is_cancelled() {
             return Err("Cancelled".to_string());
         }
-        outcome = run_one_prune_attempt(restic_path, full, prune_handle).await?;
+        outcome =
+            run_cancellable_attempt(restic_path, full, args, child_slot, cancelled, on_line.clone(), what).await?;
     }
     Ok(match outcome {
-        PruneAttempt::Failed(msg) if is_lock_error(&msg) => PruneAttempt::Failed(explain_lock_failure(&msg)),
+        ResticAttempt::Failed(msg) if is_lock_error(&msg) => ResticAttempt::Failed(explain_lock_failure(&msg)),
         other => other,
     })
 }
+
+async fn run_prune_retrying_on_lock(
+    restic_path: &str,
+    full: &FullRepository,
+    prune_handle: &PruneHandle,
+) -> Result<ResticAttempt, String> {
+    run_cancellable_retrying_on_lock(
+        restic_path,
+        full,
+        PRUNE_ARGS,
+        &prune_handle.child,
+        &prune_handle.cancelled,
+        None,
+        "Prune",
+    )
+    .await
+}
+
+const PRUNE_ARGS: &[&str] = &["prune"];
 
 #[tauri::command]
 pub async fn prune_all_repos(
@@ -1329,12 +1430,12 @@ pub async fn prune_all_repos(
             };
 
             match outcome {
-                PruneAttempt::Success => {
+                ResticAttempt::Success => {
                     // Stamped per repo so a batch that stops partway still records the ones it finished.
                     let _ = db.record_pruned(&repo.id);
                 }
-                PruneAttempt::Cancelled => break 'body Err("Cancelled".to_string()),
-                PruneAttempt::Failed(msg) => break 'body Err(format!("Prune failed for '{}': {}", repo.name, msg)),
+                ResticAttempt::Cancelled => break 'body Err("Cancelled".to_string()),
+                ResticAttempt::Failed(msg) => break 'body Err(format!("Prune failed for '{}': {}", repo.name, msg)),
             }
 
             // Post-work emit so the final iteration reports `total of total` rather than
@@ -1432,12 +1533,12 @@ pub async fn prune_repo(
         };
 
         match outcome {
-            PruneAttempt::Success => {
+            ResticAttempt::Success => {
                 let _ = db.record_pruned(&repo_id);
                 Ok(())
             }
-            PruneAttempt::Cancelled => Err("Cancelled".to_string()),
-            PruneAttempt::Failed(msg) => Err(msg),
+            ResticAttempt::Cancelled => Err("Cancelled".to_string()),
+            ResticAttempt::Failed(msg) => Err(msg),
         }
     };
 
@@ -1597,6 +1698,7 @@ pub fn open_full_disk_access_settings() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{build_cancellable_command, run_cancellable_attempt, LineSink, ResticAttempt, PRUNE_ARGS};
     use super::{
         apply_backend_env, apply_from_repo_flags, apply_from_repo_password, apply_repo_flags,
         apply_repo_password, ensure_writable, explain_lock_failure, is_lock_error,
@@ -1828,6 +1930,7 @@ mod tests {
             ("repo.rs", include_str!("repo.rs")),
             ("snapshot.rs", include_str!("snapshot.rs")),
             ("browse.rs", include_str!("browse.rs")),
+            ("purge.rs", include_str!("purge.rs")),
         ];
         let mut sites = 0;
         for (name, src) in sources {
@@ -1848,8 +1951,52 @@ mod tests {
                 }
             }
         }
-        // run_restic_with_path, check_repo, prune, backup, copy dest, mirror dest, index/browse.
+        // run_restic_with_path, check_repo, prune/purge, backup, copy dest, mirror dest, index/browse.
         assert_eq!(sites, 7, "a restic Command site was added or removed; update this test");
+    }
+
+    #[test]
+    fn prune_still_runs_exactly_prune() {
+        let mut repo = tls_repo("rest:https://h/", false);
+        repo.password = "pw".into();
+        let cmd = build_cancellable_command("restic", &repo, PRUNE_ARGS);
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["prune"]);
+        let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+        let value = |k: &str| env.get(std::ffi::OsStr::new(k)).copied();
+        assert_eq!(value("RESTIC_REPOSITORY").flatten(), Some("rest:https://h/".as_ref()));
+        // Present with no value = removed from the child's environment.
+        assert_eq!(value("RESTIC_HOST"), Some(None));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellable_run_hands_over_stdout_lines() {
+        let bin = fake_restic("lines", "printf 'one\\ntwo \\377\\nthree'");
+        let repo = tls_repo("/repo", false);
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink_lines = std::sync::Arc::clone(&lines);
+        let sink: LineSink = std::sync::Arc::new(move |l: &str| sink_lines.lock().unwrap().push(l.to_string()));
+        let (slot, cancelled) = (std::sync::Mutex::new(None), std::sync::atomic::AtomicBool::new(false));
+        let outcome = run_cancellable_attempt(&bin, &repo, &[], &slot, &cancelled, Some(sink), "Test")
+            .await
+            .unwrap();
+        assert!(matches!(outcome, ResticAttempt::Success));
+        assert_eq!(*lines.lock().unwrap(), ["one", "two \u{fffd}", "three"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancellable_run_kills_and_reaps_on_cancel() {
+        let bin = fake_restic("hang", "[ \"$1\" = unlock ] && exit 0; exec sleep 30");
+        let repo = tls_repo("/repo", false);
+        let (slot, cancelled) = (std::sync::Mutex::new(None), std::sync::atomic::AtomicBool::new(true));
+        let started = std::time::Instant::now();
+        let outcome = run_cancellable_attempt(&bin, &repo, &[], &slot, &cancelled, None, "Test")
+            .await
+            .unwrap();
+        assert!(matches!(outcome, ResticAttempt::Cancelled));
+        assert!(slot.lock().unwrap().is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
     }
 
     #[test]
@@ -1909,7 +2056,7 @@ mod tests {
             "echo 'Stat(<config/>) returned error, retrying after 1s: blip' >&2; sleep 1; exit 0",
         );
         let repo = tls_repo("rest:https://example.invalid/repo", false);
-        check_reachable(&repo, &bin, std::time::Duration::from_secs(20)).unwrap();
+        check_reachable(&repo, &bin, std::time::Duration::from_secs(20), "retention").unwrap();
     }
 
     #[cfg(unix)]
@@ -1921,7 +2068,7 @@ mod tests {
         );
         let repo = tls_repo("rest:https://example.invalid/repo", false);
         let started = std::time::Instant::now();
-        let err = check_reachable(&repo, &bin, std::time::Duration::from_secs(3)).unwrap_err();
+        let err = check_reachable(&repo, &bin, std::time::Duration::from_secs(3), "retention").unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         assert!(err.starts_with("Could not open the repository, so retention was not run."), "{err}");
         assert!(err.contains("no such host"), "{err}");
@@ -1935,7 +2082,7 @@ mod tests {
             "for a in \"$@\"; do [ \"$a\" = --no-lock ] && exit 0; done; exit 1",
         );
         let repo = tls_repo("rest:https://example.invalid/repo", false);
-        check_reachable(&repo, &bin, std::time::Duration::from_secs(20)).unwrap();
+        check_reachable(&repo, &bin, std::time::Duration::from_secs(20), "retention").unwrap();
     }
 
     #[cfg(unix)]
@@ -2119,7 +2266,7 @@ mod tests {
     #[test]
     fn credential_cannot_override_restic_repository() {
         // Regression test: every real call site (run_restic_with_path, execute_backup,
-        // restore_snapshot, copy_snapshot, mirror_repo, run_one_prune_attempt) sets
+        // restore_snapshot, copy_snapshot, mirror_repo, run_cancellable_attempt) sets
         // RESTIC_REPOSITORY on `cmd` *before* calling apply_repo_flags/apply_backend_env.
         // A stored credential named RESTIC_REPOSITORY must not be able to win that
         // collision and redirect the operation to a different repository.

@@ -1079,6 +1079,23 @@ needed `PruneHandle.busy` handling and its own prune progress/Hide state for no 
 earlier "batch forget rejected as double the work" judgement was wrong. A schedule action for
 "prune repo X" is the remaining open follow-up.
 
+## Purge excluded files (issue #67)
+
+- **The plan's excludes, not a clicked path or typed patterns.** A one-off delete comes back on the
+  next backup; an exclude rule removes and prevents with one definition, and there's no new
+  pattern box for a user to get wrong or file name to escape. A per-file "Remove" in the file tree
+  was designed and dropped.
+- **This plan's snapshots only.** Another plan in the same repository may back up those paths on
+  purpose.
+- **The dry run is restic's own, not built from the search index.** An index preview would need a
+  second copy of restic's matching rules (a subtly wrong preview before an irreversible delete is
+  worse than a slow one) and would miss unindexed snapshots. Revisit only if the check proves too
+  slow, and keep restic's dry run as the final word.
+- **Foreground only.** No report to keep, expire or find again, and nothing deletes unattended.
+- **"Skip dry run" exists, off every time.** Some users trust their excludes and shouldn't pay for
+  the run twice.
+- **A failed prune doesn't fail the purge**, since the files are already removed.
+
 ## Linux GPU Compatibility
 
 `src-tauri/src/gpu_compat.rs` works around a known WebKitGTK/NVIDIA/Wayland crash (`Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display.`, reproduced by users on Fedora + NVIDIA + Wayland) by setting the same env vars Tauri's own [Linux Graphics Issues](https://v2.tauri.app/develop/debug/linux-graphics/) docs recommend, applied via `gpu_compat::apply()` as the first statement of `run()` (`lib.rs`) — before `tauri::Builder::default()`, so it precedes any GTK/WebKit initialization.

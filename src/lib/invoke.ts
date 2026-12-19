@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { ActiveIndexBatchStatus, AppendOnlyProbe, AutoUnlockResult, BackupHistoryEntry, BackupPlan, BackupQueueSnapshot, BackupWarning, CheckResult, DbSize, DefaultRetention, DiffResult, ExportSummary, FileEntry, ImportPreview, IndexProgress, NewRepoInput, NotificationSettings, PlanLastRun, Repository, RepoFileHit, ResticStats, RetentionPolicy, Schedule, Snapshot, SnapshotStats, WebhookPreview, WebhookProvider } from "./types";
+import type { ActiveIndexBatchStatus, AppendOnlyProbe, AutoUnlockResult, BackupHistoryEntry, BackupPlan, BackupQueueSnapshot, BackupWarning, CheckResult, DbSize, DefaultRetention, DiffResult, ExportSummary, FileEntry, ImportPreview, IndexProgress, NewRepoInput, NotificationSettings, PlanLastRun, PurgeCheck, PurgeOutcome, PurgeSummary, Repository, RepoFileHit, ResticStats, RetentionPolicy, Schedule, Snapshot, SnapshotStats, WebhookPreview, WebhookProvider } from "./types";
 
 // ── auth ──────────────────────────────────────────────────────────────────
 
@@ -422,3 +422,20 @@ export const previewBackrestImport = (filePath: string): Promise<ImportPreview> 
 
 export const importBackrestConfig = (filePath: string): Promise<ExportSummary> =>
   invoke("import_backrest_config", { filePath });
+
+// ── purge excluded files ────────────────────────────────────────────────────
+
+export const getPurgeSummary = (planId: string): Promise<PurgeSummary> =>
+  invoke("get_purge_summary", { planId });
+
+export const checkPurge = (planId: string): Promise<PurgeCheck> =>
+  invoke("check_purge", { planId });
+
+/** `checked` is the reviewed dry run, or null when it was skipped. */
+export const runPurge = (
+  planId: string,
+  checked: { snapshotIds: string[]; fingerprint: string } | null,
+  prune: boolean
+): Promise<PurgeOutcome> => invoke("run_purge", { planId, checked, prune });
+
+export const cancelPurge = (): Promise<void> => invoke("cancel_purge");

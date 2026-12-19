@@ -10,9 +10,15 @@ interface ModalProps {
    *  only override for content that genuinely needs more room (e.g. side-by-side
    *  panels), so most modals stay visually consistent. */
   maxWidth?: string;
+  /** `false` hides the close button, for a dialog that must stay up while work runs. The
+   *  caller's `onClose` still receives Escape and backdrop clicks, so it must ignore them. */
+  dismissible?: boolean;
+  /** Action buttons pinned below the scrolling body, for a dialog tall enough that they'd
+   *  otherwise sit below the fold. */
+  footer?: React.ReactNode;
 }
 
-export default function Modal({ title, open, onClose, children, maxWidth = "max-w-md" }: ModalProps) {
+export default function Modal({ title, open, onClose, children, maxWidth = "max-w-md", dismissible = true, footer }: ModalProps) {
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
@@ -57,18 +63,23 @@ export default function Modal({ title, open, onClose, children, maxWidth = "max-
       <div className={`relative z-10 bg-gray-900 border border-gray-700 rounded-xl shadow-2xl w-full ${maxWidth} mx-4 flex flex-col max-h-[90vh]`}>
         <div className="flex items-center justify-between flex-shrink-0 px-6 pt-6 pb-4">
           <h2 id={titleId} className="text-lg font-semibold text-gray-100 min-w-0 break-words">{title}</h2>
-          <button
-            ref={closeButtonRef}
-            onClick={onClose}
-            aria-label="Close"
-            className="text-gray-400 hover:text-gray-200 transition-colors flex-shrink-0 ml-4"
-          >
-            <XIcon className="w-5 h-5" />
-          </button>
+          {dismissible && (
+            <button
+              ref={closeButtonRef}
+              onClick={onClose}
+              aria-label="Close"
+              className="text-gray-400 hover:text-gray-200 transition-colors flex-shrink-0 ml-4"
+            >
+              <XIcon className="w-5 h-5" />
+            </button>
+          )}
         </div>
-        <div className="overflow-y-auto overflow-x-hidden px-6 pb-6 min-w-0 break-words">
+        <div className={`overflow-y-auto overflow-x-hidden px-6 min-w-0 break-words ${footer ? "pb-4" : "pb-6"}`}>
           {children}
         </div>
+        {footer && (
+          <div className="flex justify-end gap-2 flex-shrink-0 border-t border-gray-800 px-6 py-4">{footer}</div>
+        )}
       </div>
     </div>
   );

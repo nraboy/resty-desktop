@@ -150,6 +150,8 @@ export interface ActivityState {
    *  Lets the Settings "Prune All" modal be dismissed without cancelling the operation, matching
    *  activeIndexBatches' survive-navigation behavior. */
   activePrune: ActivePrune | null;
+  /** The running purge or purge check, if any — see reducePurge. */
+  activePurge: ActivePurge | null;
   /** The currently-running "Clean Orphaned Data" run (Settings), if any — derived from `kind:
    *  "cleanup"` task events, single-in-flight app-wide (CleanupHandle busy flag), see
    *  reduceCleanup. Unlike most rows in this file it is gated by nothing — every click emits,
@@ -232,7 +234,7 @@ export function standaloneSnapshotIndexes(
  *  the setter/functions in the full ActivityState. */
 export type ActiveTaskCountState = Pick<ActivityState,
   "indexing" | "backupQueue" | "activePrune" | "activeCleanup" | "statsRefreshing"
-  | "activeIndexBatches" | "activeSnapshotIndexes" | "activeMirrors" | "activeRetentions"
+  | "activeIndexBatches" | "activeSnapshotIndexes" | "activeMirrors" | "activeRetentions" | "activePurge"
   | "statsRefreshAllProgress">;
 
 /** Number of background tasks the Activity panel surfaces — drives the Sidebar's footer status
@@ -253,6 +255,7 @@ export function activeTaskCount(state: ActiveTaskCountState): number {
     (state.backupQueue.running != null ? 1 : 0) +
     state.backupQueue.queued.length +
     (state.activePrune != null ? 1 : 0) +
+    (state.activePurge != null ? 1 : 0) +
     (state.activeCleanup != null ? 1 : 0) +
     state.activeIndexBatches.length +
     state.activeMirrors.length +
@@ -463,6 +466,51 @@ export function reducePrune(state: ActivePrune | null, event: TaskEvent): Active
       return null;
     default:
       return state; // "pending"/"cancelling" — prune never emits pending; cancelling is local UI state
+  }
+}
+
+/** The "Purge Excluded Files" dry run or real run, from `kind: "purgeCheck" | "purge"` task
+ *  events. Single-in-flight app-wide (PurgeHandle busy flag), so one nullable slot. */
+export interface ActivePurge {
+  operationId: string;
+  mode: "check" | "purge";
+  planId: string;
+  repoId: string;
+  itemsDone: number;
+  itemsTotal: number;
+  /** The rewrite is done and `prune` is reclaiming space. */
+  pruning: boolean;
+}
+
+/** Same single-slot shape as `reducePrune`. */
+export function reducePurge(state: ActivePurge | null, event: TaskEvent): ActivePurge | null {
+  if (event.kind !== "purge" && event.kind !== "purgeCheck") return state;
+  switch (event.phase) {
+    case "started":
+      return {
+        operationId: event.operationId,
+        mode: event.kind === "purge" ? "purge" : "check",
+        planId: event.targetId ?? "",
+        repoId: event.repoId,
+        itemsDone: 0,
+        itemsTotal: 0,
+        pruning: false,
+      };
+    case "progress":
+      if (!state || state.operationId !== event.operationId) return state;
+      if (event.progress?.label === "prune") return { ...state, pruning: true };
+      return {
+        ...state,
+        itemsDone: event.progress?.itemsDone ?? state.itemsDone,
+        itemsTotal: event.progress?.itemsTotal ?? state.itemsTotal,
+      };
+    case "finished":
+    case "failed":
+    case "cancelled":
+      if (!state || state.operationId !== event.operationId) return state;
+      return null;
+    default:
+      return state;
   }
 }
 
@@ -687,6 +735,8 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
   const [runResults, setRunResults] = useState<Record<string, BackupRunResult>>({});
   const [activePrune, setActivePrune] = useState<ActivePrune | null>(null);
   const [activeCleanup, setActiveCleanup] = useState<ActiveCleanup | null>(null);
+  const [activePurge, setActivePurge] = useState<ActivePurge | null>(null);
+  const purgeRef = useRef<ActivePurge | null>(null);
   const [upcoming, setUpcoming] = useState<UpcomingBackup[]>([]);
   const [recentLogs, setRecentLogs] = useState<BackupHistoryEntry[]>([]);
   const [statsRefreshing, setStatsRefreshing] = useState<string[]>([]);
@@ -796,6 +846,11 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
         pruneRef.current = nextPrune;
         setActivePrune(nextPrune);
       }
+      const nextPurge = reducePurge(purgeRef.current, e.payload);
+      if (nextPurge !== purgeRef.current) {
+        purgeRef.current = nextPurge;
+        setActivePurge(nextPurge);
+      }
       const nextCleanup = reduceCleanup(cleanupRef.current, e.payload);
       if (nextCleanup !== cleanupRef.current) {
         cleanupRef.current = nextCleanup;
@@ -840,6 +895,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
       ...activeSnapshotIndexes.map((s) => s.repoId),
       ...activeMirrors.map((m) => m.repoId),
       ...activeRetentions.map((r) => r.repoId),
+      ...(activePurge ? [activePurge.repoId] : []),
     ]),
   ].sort().join(",");
   useEffect(() => {
@@ -866,7 +922,7 @@ export function ActivityProvider({ children }: { children: ReactNode }) {
         recentLogs, statsRefreshing,
         statsFailed, activeIndexBatches, activeSnapshotIndexes, activeMirrors, indexBatchRepoNames,
         clockTick, statsRefreshAllProgress, setStatsRefreshAllProgress,
-        activeRetentions, retentionOutcomes,
+        activeRetentions, retentionOutcomes, activePurge,
       }}
     >
       {children}

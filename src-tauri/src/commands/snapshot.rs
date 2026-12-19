@@ -2078,7 +2078,7 @@ pub fn apply_retention(
     // Before the write guard: a dead remote must not hold the repository while restic retries
     // it. No deadline on `forget` itself — a real prune can take hours.
     if crate::cache_warmer::is_remote(&repo.path) {
-        if let Err(e) = super::repo::check_reachable(&repo, &restic_path, super::repo::REACHABILITY_TIMEOUT) {
+        if let Err(e) = super::repo::check_reachable(&repo, &restic_path, super::repo::REACHABILITY_TIMEOUT, "retention") {
             task_ctx.failed(e.clone());
             return Err(e);
         }

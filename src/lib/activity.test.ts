@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { reduceStatsOps, initialStatsOpsState, reduceIndexBatches, reduceSnapshotIndexes, applyQueueSnapshot, findPlanRun, addRunResult, initialBackupQueue, MAX_RUN_RESULTS, reducePrune, reduceCleanup, reduceMirror, reduceRetentions, addRetentionOutcome, retentionModalView, activeTaskCount, standaloneSnapshotIndexes, type StatsOpsState, type ActiveTaskCountState } from "./activity";
+import { reduceStatsOps, initialStatsOpsState, reduceIndexBatches, reduceSnapshotIndexes, applyQueueSnapshot, findPlanRun, addRunResult, initialBackupQueue, MAX_RUN_RESULTS, reducePrune, reduceCleanup, reduceMirror, reduceRetentions, addRetentionOutcome, retentionModalView, reducePurge, activeTaskCount, standaloneSnapshotIndexes, type StatsOpsState, type ActiveTaskCountState } from "./activity";
 import type { TaskEvent } from "./types";
 
 function taskEvent(overrides: Partial<TaskEvent>): TaskEvent {
@@ -496,6 +496,37 @@ describe("reduceMirror", () => {
   });
 });
 
+describe("reducePurge", () => {
+  const start = (kind: "purge" | "purgeCheck") =>
+    reducePurge(null, taskEvent({ kind, operationId: "op1", phase: "started", targetId: "p1", repoId: "r1" }));
+
+  it("tracks a check and a purge for their plan", () => {
+    expect(start("purgeCheck")).toMatchObject({ mode: "check", planId: "p1", repoId: "r1" });
+    expect(start("purge")).toMatchObject({ mode: "purge", pruning: false });
+  });
+
+  it("follows snapshot counts, then the prune step", () => {
+    let state = reducePurge(start("purge"), taskEvent({
+      kind: "purge", operationId: "op1", phase: "progress", progress: { itemsDone: 2, itemsTotal: 5 },
+    }));
+    expect(state).toMatchObject({ itemsDone: 2, itemsTotal: 5, pruning: false });
+    state = reducePurge(state, taskEvent({
+      kind: "purge", operationId: "op1", phase: "progress", progress: { label: "prune" },
+    }));
+    expect(state).toMatchObject({ itemsDone: 2, pruning: true });
+  });
+
+  it.each(["finished", "failed", "cancelled"] as const)("clears on %s", (phase) => {
+    expect(reducePurge(start("purge"), taskEvent({ kind: "purge", operationId: "op1", phase }))).toBeNull();
+  });
+
+  it("ignores other operations and kinds", () => {
+    const state = start("purge");
+    expect(reducePurge(state, taskEvent({ kind: "purge", operationId: "stale", phase: "finished" }))).toBe(state);
+    expect(reducePurge(state, taskEvent({ kind: "prune", operationId: "op1", phase: "finished" }))).toBe(state);
+  });
+});
+
 describe("activeTaskCount", () => {
   const empty: ActiveTaskCountState = {
     indexing: null,
@@ -507,12 +538,18 @@ describe("activeTaskCount", () => {
     activeSnapshotIndexes: [],
     activeMirrors: [],
     activeRetentions: [],
+    activePurge: null,
     statsRefreshAllProgress: null,
   };
   const buildState = (overrides: Partial<ActiveTaskCountState>): ActiveTaskCountState => ({ ...empty, ...overrides });
 
   it("counts zero when nothing is in flight", () => {
     expect(activeTaskCount(buildState({}))).toBe(0);
+  });
+
+  it("counts a purge", () => {
+    const activePurge = reducePurge(null, taskEvent({ kind: "purge", operationId: "op1", phase: "started" }));
+    expect(activeTaskCount(buildState({ activePurge }))).toBe(1);
   });
 
   it("counts standalone retention runs", () => {

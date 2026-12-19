@@ -52,7 +52,8 @@ src/
     ImportExportCard.tsx  # Settings card: export/import bundle + Backrest config.json — see docs/data.md
     InsecureTlsField.tsx  # "Skip TLS certificate verification (--insecure-tls)" checkbox + tooltip, for `rest:https` paths only — see docs/frontend.md
     Input.tsx             # Labeled input with error state (`invalid` for a red border with no message); optional inline clear
-    Modal.tsx             # Overlay modal dialog
+    Modal.tsx             # Overlay modal dialog; `dismissible={false}` hides the close button, `footer` pins action buttons under the scrolling body
+    PurgeDialog.tsx       # "Purge Excluded Files" dialog: dry run → report → purge; can't be dismissed while running — see docs/frontend.md
     ProgressBar.tsx       # Determinate/indeterminate progress bar, shared across modals
     RestServerLogin.tsx   # "Server username" / "Server password" pair shown instead of the generic credential rows for `rest:` URLs — see docs/frontend.md
     RetentionFields.tsx   # The five `keep_*` inputs, shared by the plan editor and Settings' default retention card
@@ -60,18 +61,19 @@ src/
     Tooltip.tsx            # Portal-rendered hover tooltip (@floating-ui/react); ContextMenu's styled sibling — for content hovers only, not icon-button labels (those stay on native title) — see docs/frontend.md and docs/decisions.md
     TruncatedText.tsx     # Text with a native `title` shown only when actually cut off; callers supply the truncation classes (bare `truncate` for free-text cells, `max-xl:truncate` for compact-only ones) — see docs/frontend.md
     Sidebar.tsx           # Icon rail below 1280px (`max-xl:`); left nav with app icon; "Lock" item at the bottom of the nav list (shared handleLock with tray/menu); a footer status strip below the nav list (not a nav item) toggles the Activity panel, showing "N tasks running"/"No background activity" from activeTaskCount()
-    ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, running/queued backups, standalone retention, stats, mirrors); opened via the Sidebar's status strip, open state owned by App.tsx; a page click that closes it does nothing else (Sidebar clicks still navigate) — see docs/concurrency.md
+    ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, running/queued backups, standalone retention, stats, mirrors, purge); opened via the Sidebar's status strip, open state owned by App.tsx; a page click that closes it does nothing else (Sidebar clicks still navigate) — see docs/concurrency.md
   lib/
     types.ts              # Shared TS types (Repository, Snapshot, BackupPlan, etc.); isRemoteRepo() helper
     backends.ts           # detectBackend + credential hints for S3/B2/REST — see docs/restic.md
     invoke.ts             # Typed wrappers over tauri invoke()
-    activity.tsx          # ActivityProvider: indexing, the backup queue, standalone retention, stats, mirrors via backend events — see docs/concurrency.md
+    activity.tsx          # ActivityProvider: indexing, the backup queue, standalone retention, stats, mirrors, purge via backend events — see docs/concurrency.md
     format.ts             # formatBytes, formatSize, formatDate, formatDuration, dbSizeHint (Settings DB-size hint), etc.
     config.ts             # MIN_RESTIC_MAJOR/MINOR constants for version warning; RESTIC_PATH_SAVED_EVENT
     utils.ts              # needsFullDiskAccess(path) — macOS protected-path check for one path (callers iterate, e.g. via planReadPaths); isSelectingText — every clickable row/card ignores the click that ends a drag-to-select; swallowNextClick — dismissing the context menu or Activity panel doesn't click what's underneath; localPathError — a local repo path must be absolute
     theme.tsx             # ThemeProvider + useTheme(); persists to localStorage
     styles.ts             # CLICKABLE_CARD_HOVER — the shared hover cue for clickable list cards — see docs/frontend.md
     cron.ts               # parseCronToSimple/buildCronExpr — pure cron helpers, unit-tested
+    purge.tsx             # PurgeProvider (owns PurgeDialog above the routes), usePurge, hasPurgeRules
     difftree.ts           # computeChildren/toSegments — pure tree-building for DiffPage, unit-tested
     breakpoints.test.ts   # Pins Sidebar's `useIsCompact` 1280 query to Tailwind's stock `xl` (and fails if tailwind.config.js overrides it)
     node-stubs.d.ts       # Ambient node:* types for the file-reading tests (the project has no @types/node)
@@ -109,6 +111,7 @@ src-tauri/
       repo.rs               # Repo CRUD, stats, restic path/version, prune, FDA checks — see docs/restic.md and docs/concurrency.md
       repo_locks.rs         # RepoLocks: per-repo shared/exclusive lock registry — see docs/concurrency.md
       rest_probe.rs         # `detect_append_only`: the `DELETE /data/<64 zeros>` probe that suggests a rest-server's `--append-only` mode; pure helpers unit-tested — see docs/restic.md
+      purge.rs              # Apply a plan's excludes to its existing snapshots (`restic rewrite`) — see docs/restic.md
       snapshot.rs           # List/delete/tag snapshots; execute_backup; copy/mirror; retention — see docs/restic.md and docs/concurrency.md
       browse.rs             # File listing, restore, indexing (single + batch) — see docs/concurrency.md and docs/decisions.md
       backup_plan.rs        # List/save/remove backup plans; `validate_plan_sources` (paths-or-list-files, list-file plans need a tag) — see docs/restic.md
@@ -185,17 +188,18 @@ restic/cron process — the retry-on-"already locked" logic remains the backstop
 
 ## Operation Event Bus
 
-Full detail (nine stateful frontend consumers, why `operationId` not `repoId`, the mirror/index-batch
+Full detail (ten stateful frontend consumers, why `operationId` not `repoId`, the mirror/index-batch
 per-run registries): **docs/concurrency.md**.
 
 Retain always: `tasks.rs` defines a uniform `task` event (`TaskEvent`) layered **on top of**,
 never instead of, existing detailed feeds (`restore:progress`, etc.; backup progress travels only on this bus). Envelope: `operationId`
 (unique per operation instance — the correlation key, since `repoId` alone can't distinguish
 concurrent operations), `kind`, `phase` (`pending`|`started`|`progress`|`cancelling`|`cancelled`|
-`finished`|`failed`), `repoId`, `targetId`, `origin`, `progress`, `error`, `at` (plus `retentionSkipped`, set only on a finished `backup`). Kind `retention` is only the manual
+`finished`|`failed`), `repoId`, `targetId`, `origin`, `progress`, `error`, `at` (plus `retentionSkipped`, set only on a finished `backup`). Kinds `purgeCheck`/`purge` are the purge dialog's dry run and real run (`targetId` = plan ID).
+Kind `retention` is only the manual
 "Apply Retention" button; `forget` is a backup's own retention and snapshot deletes — don't merge them. Every
 restic-shelling operation is wired via `OperationCtx`, except pure-DB reads (`list_snapshots`,
-`get_repo_stats`), the continuous 60s `cache_warmer` snapshot-refresh tick, and the still-unwired
+`get_repo_stats`), the purge dialog's opening summary (`get_purge_summary`), the continuous 60s `cache_warmer` snapshot-refresh tick, and the still-unwired
 `refresh_snapshots` and `init_repo` (see docs/concurrency.md). `TaskKind::Cleanup` (`clean_cache`, the
 "Clean Orphaned Data" button, and the automatic `maybe_run_cleanup`) never shells out to restic and
 isn't scoped to a single repo, so it emits `repoId: ""`; Prune All and `testConnection` do too, so a
@@ -488,6 +492,12 @@ proposing a change — several are pinned by a named test or reference a confirm
   on every surface it sits on, enforced by `src/lib/contrast.test.ts`; bare text never goes
   darker than `text-gray-500` (gray-600/700 are border/divider colors only) — see docs/frontend.md
 
+- **Purge Excluded Files** (issue #67) applies only a **plan's own excludes** to only **that plan's
+  snapshots** (retention's scope). `rewrite` always carries explicit snapshot IDs (none means every
+  snapshot). It runs in the foreground, and lock and quit are refused meanwhile. The dry run is on
+  by default, restic's own (never built from the search index), and skippable per run. Don't add a
+  per-file remove, typed patterns or background runs without reading docs/decisions.md
+
 ## Import / Export
 
 Full detail (bundle schema, dangling-reference handling, Backrest one-way import mapping and
@@ -579,7 +589,10 @@ git push origin v0.0.X
 ## Testing
 
 - Frontend tests use **Vitest**; test files live alongside source as `src/lib/*.test.ts`.
-- Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `backup_queue.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,repo,repo_locks,rest_probe,schedule,snapshot,tls,transfer,webhook}.rs`.
+- Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `backup_queue.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,purge,repo,repo_locks,rest_probe,schedule,snapshot,tls,transfer,webhook}.rs`.
+- `tests/purge/` checks the restic behavior the purge depends on against a real binary (`verify.sh`,
+  with `RESTIC=` for another version; `verify.ps1` for Windows). Run by hand, as is the ignored
+  `cargo test live_purge -- --ignored`; see docs/restic.md "Purging excluded files".
 - Layout tests live in `tests/layout/` (`run.mjs` + `mock.js` + `pages.html`/`modals.html`): the real production
   build in headless Chrome with the Tauri IPC mocked and long-name data, failing on horizontal scroll, clipped
   controls, wrapped short text or a modal escaping its dialog — see docs/frontend.md ("Layout tests"). Needs a

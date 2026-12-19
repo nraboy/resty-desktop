@@ -96,6 +96,13 @@
     list_files: () => files, search_snapshot_files: () => files, search_repo_files: () => files.map((f) => ({ ...f, snapshotId: snapshots[0].id, snapshotShortId: snapshots[0].short_id })),
     diff_snapshots: () => ({ entries: files.map((f, i) => ({ path: f.path, change: ["added", "removed", "modified"][i % 3] })), totalAdded: 2, totalRemoved: 2, totalModified: 2, truncated: false }),
     get_snapshot_stats: () => ({ totalSize: 123456789, totalFileCount: 4242 }),
+    get_purge_summary: () => ({
+      rules: [...plans[0].excludes.filter((e) => !e.startsWith("#")), "Exclude file: " + plans[0].excludeFiles[0].path],
+      skipped: [{ rule: "Exclude if present: .nobackup", reason: "Only works during a backup", partial: false }, { rule: "Exclude cache directories", reason: "Only works during a backup", partial: false }, { rule: plans[0].excludeFiles[0].path, reason: "Lines starting with a drive letter in this file won't match inside snapshots", partial: true }],
+      scopeKind: "paths", scopedCount: 1234, totalCount: 5678, blockedReason: null,
+    }),
+    check_purge: () => ({ scanned: snapshots.length, changedIds: snapshots.slice(0, 12).map((s) => s.id), fingerprint: "f", emptied: 1,
+      removedPaths: [...files.map((f) => f.path), LONG(220, "/dir")], removedTotal: 45678 }),
     list_backup_plans: () => plans, list_schedules: () => schedules, list_backup_history: () => history,
     list_plan_last_runs: () => plans.map((p, i) => ({ planId: p.id, startedAt: now - 3600 * (i + 1), error: i === 2 ? "boom: something failed badly" : undefined, warningCount: i === 1 ? 2 : 0, missingSourceCount: 0 })),
     get_backup_warnings: () => [{ item: "/var/log/some/very/long/path/to/an/unreadable/file/that/restic/could/not/read.log", message: "open /var/log/...: permission denied", missingSource: false }],

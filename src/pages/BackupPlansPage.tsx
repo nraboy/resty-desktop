@@ -16,6 +16,7 @@ import Input from "../components/Input";
 import EmptyState from "../components/EmptyState";
 import TruncatedText from "../components/TruncatedText";
 import ContextMenu, { type ContextMenuItemDef } from "../components/ContextMenu";
+import { hasPurgeRules, usePurge } from "../lib/purge";
 import Spinner from "../components/Spinner";
 import BackupWarningsList from "../components/BackupWarningsList";
 import { TrashIcon, PencilIcon, WarningIcon } from "../components/icons";
@@ -23,6 +24,7 @@ import { CLICKABLE_CARD_HOVER } from "../lib/styles";
 
 export default function BackupPlansPage() {
   const navigate = useNavigate();
+  const openPurge = usePurge();
   const [plans, setPlans] = useState<BackupPlan[]>([]);
   const [repos, setRepos] = useState<Repository[]>([]);
   const [loading, setLoading] = useState(true);
@@ -587,6 +589,16 @@ export default function BackupPlansPage() {
             ...(hasRetentionRules(contextMenu.plan)
               ? [{ label: "Apply Retention Rules", disabled: retentionDisabled(contextMenu.plan), onClick: () => openRetentionModal(contextMenu.plan) }]
               : []),
+            {
+              label: "Purge Excluded Files…",
+              variant: "danger" as const,
+              disabled: retentionDisabled(contextMenu.plan) || !hasPurgeRules(contextMenu.plan)
+                || !repos.some((r) => r.id === contextMenu.plan.repoId),
+              onClick: () => {
+                const repo = repos.find((r) => r.id === contextMenu.plan.repoId);
+                if (repo) openPurge(contextMenu.plan, repo);
+              },
+            },
             { separator: true },
             {
               label: "Delete",

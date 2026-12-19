@@ -6,8 +6,10 @@ import { listen } from "@tauri-apps/api/event";
 import Sidebar from "./components/Sidebar";
 import ActivityPanel from "./components/ActivityPanel";
 import Button from "./components/Button";
+import Modal from "./components/Modal";
 import { XIcon } from "./components/icons";
 import { ActivityProvider } from "./lib/activity";
+import { PurgeProvider } from "./lib/purge";
 import RepositoriesPage from "./pages/RepositoriesPage";
 import SnapshotsPage from "./pages/SnapshotsPage";
 import BrowsePage from "./pages/BrowsePage";
@@ -255,12 +257,20 @@ export default function App() {
   // the only two UI paths that lock a session (the tray one exists only when the tray
   // setting is on, which is why the sidebar button matters on Windows/Linux where there's
   // no native menu bar).
+  // Set when a lock or quit is refused because a purge is running.
+  const [purgeBlocked, setPurgeBlocked] = useState<"lock" | "quit" | null>(null);
+
   const handleLock = useCallback(() => {
     // Locking is a session action, not a settings change — it never touches the keychain, so
     // an auto-unlock user lands right back in the unlocked app on next launch, which is correct.
     lockApp()
       .then(() => { setAutoUnlockReason(""); setAuthState("locked"); })
-      .catch(() => {});
+      // The only refusal is a running purge; a tray "Lock Now" may come with the window hidden.
+      .catch((e) => {
+        if (!String(e).includes("purge is running")) return;
+        showMainWindow().catch(() => {});
+        setPurgeBlocked("lock");
+      });
   }, []);
 
   useEffect(() => {
@@ -268,6 +278,11 @@ export default function App() {
     const unlisten = listen("menu:lock-app", handleLock);
     return () => { unlisten.then((fn) => fn()); };
   }, [authState, handleLock]);
+
+  useEffect(() => {
+    const unlisten = listen("purge:quit-blocked", () => setPurgeBlocked("quit"));
+    return () => { unlisten.then((fn) => fn()); };
+  }, []);
 
   useEffect(() => {
     const unlisten = listen("menu:source-github", () => {
@@ -333,6 +348,7 @@ export default function App() {
         <BrowserRouter>
           <MenuEventHandler />
           <ActivityProvider>
+          <PurgeProvider>
             <div className="flex h-screen w-screen overflow-hidden bg-gray-950">
               <Sidebar onLock={handleLock} activityOpen={activityOpen} onToggleActivity={toggleActivity} />
               <div className="flex-1 flex flex-col overflow-hidden">
@@ -386,9 +402,23 @@ export default function App() {
               </div>
               <ActivityPanel open={activityOpen} onClose={closeActivity} />
             </div>
+          </PurgeProvider>
           </ActivityProvider>
         </BrowserRouter>
       )}
+      {/* After the routes so it sits on top of the purge dialog. */}
+      <Modal
+        title={purgeBlocked === "quit" ? "Can't quit right now" : "Can't lock right now"}
+        open={purgeBlocked !== null}
+        onClose={() => setPurgeBlocked(null)}
+      >
+        <p className="text-sm text-gray-400 mb-4">
+          A purge is running. Stop it or wait for it to finish, then {purgeBlocked === "quit" ? "quit" : "lock"}.
+        </p>
+        <div className="flex justify-end">
+          <Button onClick={() => setPurgeBlocked(null)}>OK</Button>
+        </div>
+      </Modal>
     </ThemeProvider>
   );
 }

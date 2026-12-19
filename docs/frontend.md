@@ -130,7 +130,21 @@ Settings card: export all repos/plans/schedules to an encrypted .json file, and 
 
 Labeled input with error state; optional onClear prop shows inline × when value non-empty; className applies to outer wrapper div (not <input>); <input> is always w-full inside wrapper
 
+### `PurgeDialog.tsx` / `lib/purge.tsx` (issue #67)
+
+Opened from a plan's context menu ("Purge Excluded Files…", disabled for read-only and
+append-only repos or a plan with no exclude pattern or file — `hasPurgeRules`). `PurgeProvider`
+owns it **above the routes**, because menu-bar and tray navigation work while a modal is up.
+Stages: loading → ready (rules, rules not applied, scope count, Reclaim space, Skip dry run) →
+checking → report → purging → done/error. All state is local, so closing drops the report. While
+restic runs the dialog can't be dismissed; Stop is the only way out (a stopped check returns to
+ready). Progress comes from `activePurge`; the Activity row has no Stop on purpose.
+
 ### `Modal.tsx`
+
+`footer` pins the action buttons below the scrolling body (only the purge dialog uses it so far).
+
+`dismissible={false}` hides the close button (the purge dialog while it runs); the caller's `onClose` must also ignore Escape and backdrop clicks.
 
 Overlay modal dialog
 
