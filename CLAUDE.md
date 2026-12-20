@@ -601,11 +601,13 @@ git push origin v0.0.X
 
 - Frontend tests use **Vitest**; test files live alongside source as `src/lib/*.test.ts`.
 - Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `backup_queue.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,purge,repo,repo_locks,rest_probe,schedule,snapshot,tls,transfer,webhook}.rs`.
-- **Real-restic tests** run in CI (`restic-live` job, in `test.yml` and `release.yml`) on the minimum
-  restic and the latest: `src-tauri/src/restic_live.rs` (retention, delete, backup, parsing, locks),
+- **Real-restic tests** run in CI (`tests/ci/run-restic-tests.sh`, a step of the `test` job in `test.yml` and
+  `release.yml`) on the minimum restic and the latest: `src-tauri/src/restic_live.rs` (retention, delete, backup, parsing, locks),
   `live_purge_round_trip` and `tests/purge/verify.sh`. They are `#[ignore]`d otherwise; locally,
   `npm run test:restic`, part of `test:all` (`RESTIC=` picks the binary for all but
-  `live_purge`). Bump the latest version and its checksum in both workflows when restic releases.
+  `live_purge`). Bump the latest version and its checksum in that script when restic releases. The versions run in
+  turn inside one job, not as a matrix: parallel jobs each compiled the app and swamped the
+  self-hosted Gitea runner.
   `tests/purge/verify.ps1` (Windows) is still run by hand; see docs/restic.md "Purging excluded files".
 - On pull requests, `tests/ci/flag-test-changes.sh` warns (never fails) about changed or removed tests.
 - Layout tests live in `tests/layout/` (`run.mjs` + `mock.js` + `pages.html`/`modals.html`): the real production

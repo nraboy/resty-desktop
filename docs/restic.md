@@ -98,7 +98,7 @@ this policy: manual delete, or another plan's retention covering the same snapsh
 
 Verified on macOS with restic 0.17.0 (the minimum), 0.18.0 and 0.20.0: `tests/purge/verify.sh`
 (`RESTIC=/path/to/restic`) and `cargo test live_purge -- --ignored` (uses `restic` on `PATH`).
-Since then CI runs both on Linux against the minimum and the latest restic (the `restic-live` job),
+Since then CI runs both on Linux against the minimum and the latest restic (`tests/ci/run-restic-tests.sh`),
 along with `src-tauri/src/restic_live.rs`.
 
 - Excluded paths print as `excluding <path>` once per snapshot, even for identical trees. 0.20
