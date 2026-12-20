@@ -81,7 +81,13 @@ this policy: manual delete, or another plan's retention covering the same snapsh
 - **`--path` means "all of these paths".** A plan scoped by source paths doesn't match snapshots
   taken before a source was added. Retention behaves the same; the dialog says so.
 - **`RESTIC_HOST` is removed** from the environment for every purge call: restic uses it as a
-  default `--host` filter.
+  default `--host` filter. Only the purge strips it, so with it set the dialog's scoped count can
+  exceed the cached total.
+- **`--retry-lock 1m`** on the real rewrite and its prune (not the dry run, which takes no lock):
+  each 100-ID chunk and the prune claim the exclusive lock afresh, and the app's own background
+  reads (snapshot refresh, an index run's `ls`) can be holding it. restic counts a stale lock too,
+  so after a crashed run the purge waits that minute before the app's `unlock` clears it. Don't
+  raise it without weighing that.
 - **Rules:** `--exclude`, `--exclude-file` and `--iexclude-file`, built by the backup's own arg
   builders. `--exclude-if-present` and `--exclude-caches` need the disk, so `rewrite` has no such
   flags; they're listed as not applied.
@@ -101,6 +107,9 @@ Verified on macOS with restic 0.17.0 (the minimum), 0.18.0 and 0.20.0: `tests/pu
 - restic's source deletes a snapshot whose root tree ends up empty ("would delete empty
   snapshot"), but excluding even the top folder didn't trigger it on any of the three versions.
 - Killing a real run can leave a stale lock and, between save and forget, a duplicate snapshot.
+  Running the purge again cleans the old one but **does not collapse the pair**: restic's snapshot
+  ID covers the encrypted file, so the second copy gets a new ID. Both hold the same files; the
+  "stopped" message says to delete either one (`verify.sh` checks this on 0.17.0, 0.18.0, 0.20.0).
 - **An unfinished prune isn't retried by purging again** (nothing matches any more). The user has
   to prune from the Repositories page, whose default `--max-unused` may leave a little removed
   data in partly-used packs; `restic prune --max-unused 0` removes all of it.

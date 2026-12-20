@@ -1085,8 +1085,13 @@ earlier "batch forget rejected as double the work" judgement was wrong. A schedu
   next backup; an exclude rule removes and prevents with one definition, and there's no new
   pattern box for a user to get wrong or file name to escape. A per-file "Remove" in the file tree
   was designed and dropped.
-- **This plan's snapshots only.** Another plan in the same repository may back up those paths on
-  purpose.
+- **The plan's scope, the same as retention.** Tags (all of them), else each source path. That can
+  include another plan's or another computer's snapshots when tags or paths overlap; this was
+  accepted rather than filtered. The dry run lists the snapshots it would touch so a user can check.
+- **No automatic de-duplication after an interrupted run.** A kill between restic saving the new
+  snapshot and removing the old one leaves two identical snapshots once the purge is run again
+  (different IDs). The message says to delete either one; the app doesn't delete snapshots on a
+  guess.
 - **The dry run is restic's own, not built from the search index.** An index preview would need a
   second copy of restic's matching rules (a subtly wrong preview before an irreversible delete is
   worse than a slow one) and would miss unindexed snapshots. Revisit only if the check proves too

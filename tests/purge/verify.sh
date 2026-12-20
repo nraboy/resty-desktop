@@ -43,11 +43,16 @@ check "dry run lists excluded paths, for each snapshot" test "$(grep -c '^exclud
 check "dry run prints the modify summary" grep -q '^would modify 2 snapshots' "$work/dry.txt"
 check "dry run leaves no lock" test -z "$(ls "$work/repo/locks")"
 
-(sleep 6; echo x) | "$RESTIC" backup --stdin >/dev/null 2>&1 &
+(sleep 12; echo x) | "$RESTIC" backup --stdin >/dev/null 2>&1 &
 holder=$!; sleep 3
 check "dry run works while a backup holds a lock" "$RESTIC" rewrite --dry-run --exclude node_modules "$(ids t | head -1)"
 "$RESTIC" rewrite --forget --exclude node_modules "$(ids t | head -1)" > "$work/locked.txt" 2>&1
 check "real run refuses with 'already locked' while a backup runs" grep -q 'already locked' "$work/locked.txt"
+# The purge passes --retry-lock: giving up must still read as a lock failure, and waiting must work.
+"$RESTIC" rewrite --forget --retry-lock 1s --exclude node_modules "$(ids t | head -1)" > "$work/locked2.txt" 2>&1
+check "--retry-lock still ends in 'already locked' when it gives up" grep -q 'already locked' "$work/locked2.txt"
+check "--retry-lock waits for the lock and then succeeds" \
+  "$RESTIC" rewrite --forget --retry-lock 60s --exclude node_modules "$(ids t | head -1)"
 wait "$holder"
 
 # shellcheck disable=SC2046
@@ -66,7 +71,26 @@ before="$(ids t)"
 # shellcheck disable=SC2086
 "$RESTIC" rewrite --forget -vv "${rules[@]}" $before > "$work/again.txt"
 check "a second run changes nothing" test "$(ids t)" = "$before"
-check "prune --max-unused 0 succeeds" "$RESTIC" prune --max-unused 0
+
+# A kill between saving the new snapshot and forgetting the old one leaves both. Running the
+# purge again cleans the old one too, but its copy gets a new ID, so two identical snapshots
+# remain. The purge's "stopped" message tells the user so; this fails if restic changes that.
+"$RESTIC" backup "$work/src" --tag d >/dev/null
+old="$(ids d)"
+cp "$work/repo/snapshots/$old" "$work/old-snapshot"
+"$RESTIC" rewrite --forget "${rules[@]}" "$old" >/dev/null
+cp "$work/old-snapshot" "$work/repo/snapshots/$old"
+check "interrupted state holds both snapshots" test "$(ids d | wc -l | tr -d ' ')" = 2
+# shellcheck disable=SC2046
+check "running again after an interruption succeeds" "$RESTIC" rewrite --forget "${rules[@]}" $(ids d)
+check "and leaves two snapshots" test "$(ids d | wc -l | tr -d ' ')" = 2
+trees="$(for id in $(ids d); do "$RESTIC" cat snapshot "$id" | grep '"tree"'; done | sort -u | wc -l | tr -d ' ')"
+check "which hold the same files" test "$trees" = 1
+for id in $(ids d); do
+  check "without the excluded ones (${id:0:8})" test "$("$RESTIC" ls "$id" | grep -c node_modules)" = 0
+done
+
+check "the purge's prune args succeed" "$RESTIC" prune --max-unused 0 --retry-lock 1m
 
 echo
 [ "$failures" = 0 ] && echo "all checks passed" || echo "$failures check(s) failed"

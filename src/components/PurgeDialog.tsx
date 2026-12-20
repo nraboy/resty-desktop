@@ -3,9 +3,19 @@ import Button from "./Button";
 import Modal from "./Modal";
 import ProgressBar from "./ProgressBar";
 import Spinner from "./Spinner";
+import TruncatedText from "./TruncatedText";
 import { useActivity } from "../lib/activity";
+import { formatDate } from "../lib/format";
 import { cancelPurge, checkPurge, getPurgeSummary, runPurge } from "../lib/invoke";
-import type { BackupPlan, PurgeCheck, PurgeOutcome, PurgeSummary, Repository, SkippedRule } from "../lib/types";
+import type {
+  BackupPlan,
+  PurgeCheck,
+  PurgeOutcome,
+  PurgeSummary,
+  Repository,
+  SkippedRule,
+  TouchedSnapshot,
+} from "../lib/types";
 
 /** Nothing here outlives the dialog: closing it drops the dry run's report. */
 type Stage =
@@ -42,6 +52,38 @@ function SkippedRules({ title, rules }: { title: string; rules: SkippedRule[] })
             <span className="text-gray-300">{r.rule}</span> — {r.reason}
           </li>
         ))}
+      </ul>
+    </div>
+  );
+}
+
+// By instant, not by string: restic's times can carry different offsets.
+const byNewest = (a: TouchedSnapshot, b: TouchedSnapshot) =>
+  (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0);
+
+function TouchedSnapshots({ snapshots, total }: { snapshots: TouchedSnapshot[]; total: number }) {
+  const more = total - snapshots.length;
+  return (
+    <div>
+      <p className="text-sm text-gray-200 mb-1">Snapshots that would change</p>
+      <ul className="max-h-40 overflow-y-auto rounded-md border border-gray-700 px-3 py-2 text-xs space-y-2">
+        {[...snapshots].sort(byNewest).map((s) => (
+          <li key={s.id} className="min-w-0">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <span className="font-mono text-gray-300 flex-shrink-0">{s.shortId}</span>
+              {s.time && <span className="text-gray-400 flex-shrink-0 whitespace-nowrap">{formatDate(s.time)}</span>}
+              <TruncatedText as="span" className="truncate min-w-0 text-gray-400" text={s.hostname} />
+              {s.emptied && (
+                <span className="ml-auto flex-shrink-0 whitespace-nowrap text-amber-300">would be deleted</span>
+              )}
+            </div>
+            <TruncatedText
+              className="truncate text-gray-500"
+              text={[s.paths.join(", "), s.tags.length ? `tags: ${s.tags.join(", ")}` : ""].filter(Boolean).join(" · ")}
+            />
+          </li>
+        ))}
+        {more > 0 && <li className="text-gray-500">and {more.toLocaleString()} more</li>}
       </ul>
     </div>
   );
@@ -229,11 +271,13 @@ export default function PurgeDialog({
                 <p className="text-sm text-gray-200">
                   {changed.toLocaleString()} of {plural(check.scanned, "snapshot")} would change.
                 </p>
+                <TouchedSnapshots snapshots={check.changedSnapshots} total={changed} />
                 {check.emptied > 0 && (
                   <p className="text-sm text-amber-300">
                     {plural(check.emptied, "snapshot")} would become empty and be deleted.
                   </p>
                 )}
+                <p className="text-sm text-gray-200">Files that would be removed</p>
                 <ul className="max-h-60 overflow-y-auto rounded-md border border-gray-700 px-3 py-2 font-mono text-xs text-gray-300 space-y-1">
                   {check.removedPaths.map((path) => (
                     <li key={path} className="break-all">{path}</li>

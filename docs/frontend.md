@@ -139,6 +139,8 @@ Stages: loading → ready (rules, rules not applied, scope count, Reclaim space,
 checking → report → purging → done/error. All state is local, so closing drops the report. While
 restic runs the dialog can't be dismissed; Stop is the only way out (a stopped check returns to
 ready). Progress comes from `activePurge`; the Activity row has no Stop on purpose.
+The report lists the snapshots that would change above the files that would be removed (capped at
+1000 by the backend, sorted newest first on the client, emptied ones marked "would be deleted").
 
 ### `Modal.tsx`
 

@@ -333,12 +333,26 @@ export interface PurgeSummary {
   blockedReason: string | null;
 }
 
+/** A snapshot the dry run would rewrite (or delete, when `emptied`). */
+export interface TouchedSnapshot {
+  id: string;
+  shortId: string;
+  /** RFC 3339 from restic; "" if restic didn't report it. */
+  time: string;
+  hostname: string;
+  paths: string[];
+  tags: string[];
+  emptied: boolean;
+}
+
 /** A dry run's report. `changedIds` + `fingerprint` go back to `run_purge`. */
 export interface PurgeCheck {
   /** How many snapshots were read. */
   scanned: number;
   /** The ones with a match — all the purge rewrites. */
   changedIds: string[];
+  /** Details for the report. Capped, so it can be shorter than `changedIds`. */
+  changedSnapshots: TouchedSnapshot[];
   fingerprint: string;
   emptied: number;
   removedPaths: string[];

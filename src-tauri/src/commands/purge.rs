@@ -22,6 +22,14 @@ use crate::tasks::{emit_cancelling, OperationCtx, TaskKind, TaskOrigin, TaskProg
 const PURGE_CHUNK: usize = 100;
 /// How many removed paths the report carries to the frontend.
 const REPORT_PATH_CAP: usize = 2000;
+/// How many touched snapshots the report carries to the frontend.
+const REPORT_SNAPSHOT_CAP: usize = 1000;
+/// restic waits this long for another process's lock before failing with "already locked" (the
+/// app's own unlock-and-retry still follows). Covers the app's own background reads (a snapshot
+/// refresh, an index run's `ls`) landing between chunks or before the prune.
+const RETRY_LOCK: [&str; 2] = ["--retry-lock", "1m"];
+/// `--max-unused 0`: the default 5% would leave removed data behind in partly-used packs.
+const PURGE_PRUNE_ARGS: [&str; 5] = ["prune", "--max-unused", "0", RETRY_LOCK[0], RETRY_LOCK[1]];
 
 const NO_RULES_ERROR: &str = "This plan has no exclude rules that can be applied to existing snapshots.";
 const BUSY_ERROR: &str = "A purge is already in progress";
@@ -158,6 +166,9 @@ pub(crate) fn build_rewrite_args(rules: &[String], ids: &[String], dry_run: bool
     let mut args = vec!["rewrite".to_string(), "--forget".into(), "-vv".into()];
     if dry_run {
         args.push("--dry-run".into());
+    } else {
+        // A dry run takes no lock, so only the real run has one to wait for.
+        args.extend(RETRY_LOCK.iter().map(|s| s.to_string()));
     }
     args.extend(rules.iter().cloned());
     args.extend(ids.iter().cloned());
@@ -279,17 +290,17 @@ fn stopped_message(error: String, changed: u32, scanned: u32, started: u32) -> S
         return error;
     }
     let cancelled = error == CANCELLED;
-    let message = if changed == 0 {
-        format!(
-            "{} before any snapshot was replaced. Run the purge again to finish.",
-            if cancelled { "Stopped" } else { "Failed" }
-        )
+    let progress = if changed == 0 {
+        format!("{} before any snapshot was replaced.", if cancelled { "Stopped" } else { "Failed" })
     } else {
-        format!(
-            "Changed {changed} of {scanned} snapshots before stopping. Run the purge again to \
-             finish; one snapshot may briefly appear twice."
-        )
+        format!("Changed {changed} of {scanned} snapshots before stopping.")
     };
+    // restic may have saved a new snapshot without removing the old one. Running again rewrites
+    // the old one into a second copy with a different ID, which nothing collapses.
+    let message = format!(
+        "{progress} Run the purge again to finish. If one snapshot then appears twice, the two \
+         are identical and you can delete either one."
+    );
     if cancelled {
         message
     } else {
@@ -303,22 +314,76 @@ pub(crate) fn replaced_ids(before: &[String], after: &[String]) -> Vec<String> {
     before.iter().filter(|id| !after.contains(id)).cloned().collect()
 }
 
-#[derive(Debug, Deserialize)]
-struct ListedSnapshot {
+/// One entry of `snapshots --json`. Only `id` is required: every other field is optional so an
+/// odd or older restic output can never fail a listing that would otherwise work.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ListedSnapshot {
     id: String,
+    #[serde(default)]
+    time: Option<String>,
+    #[serde(default)]
+    hostname: Option<String>,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+}
+
+fn ids_of(listed: &[ListedSnapshot]) -> Vec<String> {
+    listed.iter().map(|s| s.id.clone()).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TouchedSnapshot {
+    pub id: String,
+    pub short_id: String,
+    pub time: String,
+    pub hostname: String,
+    pub paths: Vec<String>,
+    pub tags: Vec<String>,
+    /// The rewrite would leave it empty, so restic would delete it.
+    pub emptied: bool,
+}
+
+/// The listed snapshots the dry run matched, in listing order (the frontend sorts).
+pub(crate) fn touched_snapshots(
+    listed: &[ListedSnapshot],
+    changed_ids: &[String],
+    emptied: &HashSet<String>,
+) -> Vec<TouchedSnapshot> {
+    let changed: HashSet<&str> = changed_ids.iter().map(String::as_str).collect();
+    listed
+        .iter()
+        .filter(|s| changed.contains(s.id.as_str()))
+        .take(REPORT_SNAPSHOT_CAP)
+        .map(|s| TouchedSnapshot {
+            id: s.id.clone(),
+            short_id: s.id.chars().take(8).collect(),
+            time: s.time.clone().unwrap_or_default(),
+            hostname: s.hostname.clone().unwrap_or_default(),
+            paths: s.paths.clone().unwrap_or_default(),
+            tags: s.tags.clone().unwrap_or_default(),
+            emptied: emptied.iter().any(|short| s.id.starts_with(short.as_str())),
+        })
+        .collect()
 }
 
 fn read_file(path: &str) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-async fn list_ids(repo: &FullRepository, restic_path: &str, scope: &[String]) -> Result<(Vec<String>, String), String> {
+async fn list_snapshots(
+    repo: &FullRepository,
+    restic_path: &str,
+    scope: &[String],
+) -> Result<(Vec<ListedSnapshot>, String), String> {
     let mut args = vec!["snapshots".to_string(), "--json".to_string()];
     args.extend(scope.iter().cloned());
     let json = run_restic_unfiltered_blocking(repo.clone(), args, restic_path.to_string()).await?;
     let listed: Option<Vec<ListedSnapshot>> =
         serde_json::from_str(&json).map_err(|e| format!("Couldn't read the snapshot list: {e}"))?;
-    Ok((listed.unwrap_or_default().into_iter().map(|s| s.id).collect(), json))
+    Ok((listed.unwrap_or_default(), json))
 }
 
 fn load_plan(db: &AppDb, plan_id: &str) -> Result<BackupPlan, String> {
@@ -425,8 +490,8 @@ pub async fn get_purge_summary(
     let restic_path = super::get_restic_path(&db);
     ensure_reachable(&repo, &restic_path).await?;
     let _rg = repo_locks.read(&repo.path);
-    let (ids, _) = list_ids(&repo, &restic_path, &scope?).await?;
-    summary.scoped_count = ids.len() as u32;
+    let (listed, _) = list_snapshots(&repo, &restic_path, &scope?).await?;
+    summary.scoped_count = listed.len() as u32;
     Ok(summary)
 }
 
@@ -437,6 +502,8 @@ pub struct PurgeCheck {
     pub scanned: u32,
     /// The ones with a match, which are all the purge needs to rewrite.
     pub changed_ids: Vec<String>,
+    /// Details of the changed ones for the report (capped).
+    pub changed_snapshots: Vec<TouchedSnapshot>,
     pub fingerprint: String,
     pub emptied: u32,
     pub removed_paths: Vec<String>,
@@ -544,7 +611,9 @@ pub async fn check_purge(
         unless_cancelled(&handle.cancelled, ensure_reachable(&repo, &restic_path)).await?;
         let _rg = repo_locks.read(&repo.path);
         let fingerprint = rules_fingerprint(&rules, read_file);
-        let (ids, _) = unless_cancelled(&handle.cancelled, list_ids(&repo, &restic_path, &scope)).await?;
+        let (listed, _) =
+            unless_cancelled(&handle.cancelled, list_snapshots(&repo, &restic_path, &scope)).await?;
+        let ids = ids_of(&listed);
         let log = Arc::new(Mutex::new(RewriteLog::default()));
         if !ids.is_empty() {
             rewrite_chunks(&restic_path, &repo, &handle, &rules.args, &ids, true, &log, &progress).await?;
@@ -554,9 +623,11 @@ pub async fn check_purge(
         if log.seen as usize != ids.len() {
             return Err(UNREADABLE_OUTPUT_ERROR.to_string());
         }
+        let changed_ids = matching_ids(&ids, &log.changed);
         Ok(PurgeCheck {
             scanned: ids.len() as u32,
-            changed_ids: matching_ids(&ids, &log.changed),
+            changed_snapshots: touched_snapshots(&listed, &changed_ids, &log.emptied),
+            changed_ids,
             fingerprint,
             emptied: log.emptied.len() as u32,
             removed_total: log.removed.len() as u64,
@@ -630,7 +701,9 @@ pub async fn run_purge(
         if checked.as_ref().is_some_and(|c| c.fingerprint != rules_fingerprint(&rules, read_file)) {
             return Err(RULES_CHANGED_ERROR.to_string());
         }
-        let (scoped, _) = unless_cancelled(&handle.cancelled, list_ids(&repo, &restic_path, &scope)).await?;
+        let (listed, _) =
+            unless_cancelled(&handle.cancelled, list_snapshots(&repo, &restic_path, &scope)).await?;
+        let scoped = ids_of(&listed);
         // Never act on an ID from the frontend that isn't one of this plan's snapshots now.
         let (ids, skipped_missing) = match &checked {
             None => (scoped, 0),
@@ -657,10 +730,10 @@ pub async fn run_purge(
 
         // Always re-list, whatever happened. A failed listing leaves the cache exactly as it
         // was — see docs/decisions.md on never clearing it without a real listing.
-        match list_ids(&repo, &restic_path, &[]).await {
+        match list_snapshots(&repo, &restic_path, &[]).await {
             Ok((after, json)) => {
                 let _ = db.set_snapshots(&plan.repo_id, &json);
-                changed = replaced_ids(&ids, &after).len() as u32;
+                changed = replaced_ids(&ids, &ids_of(&after)).len() as u32;
             }
             Err(_) => changed = log.lock().unwrap_or_else(|e| e.into_inner()).changed.len() as u32,
         }
@@ -671,13 +744,14 @@ pub async fn run_purge(
 
         let mut pruned = false;
         let mut prune_error = None;
-        if prune && changed > 0 {
+        if prune && changed > 0 && handle.cancelled.load(Ordering::SeqCst) {
+            prune_error = Some("Stopped before it finished.".into());
+        } else if prune && changed > 0 {
             progress.emit(TaskProgress { label: Some("prune".into()), ..Default::default() });
-            // --max-unused 0: the default 5% would leave removed data behind in partly-used packs.
             let attempt = run_cancellable_retrying_on_lock(
                 &restic_path,
                 &repo,
-                &["prune", "--max-unused", "0"],
+                &PURGE_PRUNE_ARGS,
                 &handle.child,
                 &handle.cancelled,
                 None,
@@ -834,9 +908,44 @@ mod tests {
         let ids = strings(&["abc", "def"]);
         assert_eq!(
             build_rewrite_args(&rules, &ids, false).unwrap(),
-            strings(&["rewrite", "--forget", "-vv", "--exclude", "x", "abc", "def"])
+            strings(&["rewrite", "--forget", "-vv", "--retry-lock", "1m", "--exclude", "x", "abc", "def"])
         );
-        assert!(build_rewrite_args(&rules, &ids, true).unwrap().contains(&"--dry-run".to_string()));
+        assert_eq!(
+            build_rewrite_args(&rules, &ids, true).unwrap(),
+            strings(&["rewrite", "--forget", "-vv", "--dry-run", "--exclude", "x", "abc", "def"])
+        );
+    }
+
+    #[test]
+    fn purge_prune_reclaims_everything_and_waits_for_locks() {
+        assert_eq!(PURGE_PRUNE_ARGS, ["prune", "--max-unused", "0", "--retry-lock", "1m"]);
+    }
+
+    fn listed(json: &str) -> Vec<ListedSnapshot> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_listing_with_missing_or_null_fields_still_parses() {
+        let l = listed(r#"[{"id":"aa"},{"id":"bb","tags":null,"paths":null,"hostname":null,"time":null}]"#);
+        assert_eq!(ids_of(&l), strings(&["aa", "bb"]));
+    }
+
+    #[test]
+    fn touched_snapshots_are_the_matched_ones_with_their_emptied_flag() {
+        let l = listed(
+            r#"[
+          {"id":"d88eb474aaaa","time":"2026-12-19T14:32:57-08:00","hostname":"h","paths":["/x"],"tags":["t"]},
+          {"id":"05566136bbbb","time":"2026-12-19T14:32:58-08:00","hostname":"h","paths":["/x"]},
+          {"id":"b0b185fccccc","time":"2026-12-19T14:32:59-08:00","hostname":"h","paths":["/y"]}]"#,
+        );
+        let changed = strings(&["d88eb474aaaa", "05566136bbbb"]);
+        let emptied: HashSet<String> = ["05566136".to_string()].into();
+        let t = touched_snapshots(&l, &changed, &emptied);
+        assert_eq!(t.iter().map(|s| s.short_id.as_str()).collect::<Vec<_>>(), ["d88eb474", "05566136"]);
+        assert_eq!((t[0].emptied, t[1].emptied), (false, true));
+        assert_eq!(t[0].tags, strings(&["t"]));
+        assert!(t[1].tags.is_empty());
     }
 
     fn parse(output: &str) -> RewriteLog {
@@ -924,10 +1033,10 @@ would modify 2 snapshots"#;
     }
 
     #[test]
-    fn a_stop_or_failure_with_nothing_replaced_does_not_mention_duplicates() {
+    fn a_stop_or_failure_with_nothing_replaced_still_warns_of_a_duplicate() {
         let stopped = stopped_message(CANCELLED.into(), 0, 5, 1);
         assert!(stopped.starts_with("Stopped before any snapshot"));
-        assert!(!stopped.contains("twice"));
+        assert!(stopped.contains("delete either one"));
         assert!(stopped_message("boom".into(), 0, 5, 1).starts_with("boom\n\nFailed before"));
     }
 

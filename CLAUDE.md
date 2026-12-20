@@ -492,11 +492,15 @@ proposing a change — several are pinned by a named test or reference a confirm
   on every surface it sits on, enforced by `src/lib/contrast.test.ts`; bare text never goes
   darker than `text-gray-500` (gray-600/700 are border/divider colors only) — see docs/frontend.md
 
-- **Purge Excluded Files** (issue #67) applies only a **plan's own excludes** to only **that plan's
-  snapshots** (retention's scope). `rewrite` always carries explicit snapshot IDs (none means every
+- **Purge Excluded Files** (issue #67) applies only a **plan's own excludes** to **the plan's
+  scope** (retention's: tags, else source paths, which overlapping plans or computers can share —
+  accepted; the dry run lists the snapshots it touches). `rewrite` always carries explicit snapshot IDs (none means every
   snapshot). It runs in the foreground, and lock and quit are refused meanwhile. The dry run is on
   by default, restic's own (never built from the search index), and skippable per run. Don't add a
-  per-file remove, typed patterns or background runs without reading docs/decisions.md
+  per-file remove, typed patterns or background runs without reading docs/decisions.md. The real rewrite and its prune pass
+  `--retry-lock 1m`, since the app's own reads can hold the lock between chunks. Re-running after an
+  interrupted run leaves two identical snapshots (new ID), which the message says to delete by
+  hand — don't auto-deduplicate
 
 ## Import / Export
 

@@ -22,6 +22,13 @@ try {
     $hit = [bool]($out | Select-String -Pattern "^excluding .*cache")
     Write-Host ("{0,-6} {1}" -f $(if ($hit) { "MATCH" } else { "none" }), $pattern)
   }
+  $lower = $work.Substring(0, 1).ToLower() + $work.Substring(1)
+  restic backup "$lower\src" --tag lower | Out-Null
+  Write-Host "Tree paths of a backup whose source was typed with a lowercase drive:"
+  restic ls latest --tag lower | Select-Object -First 3
+  $upperTree = "/" + $lower.Substring(0, 1).ToUpper() + $lower.Substring(2).Replace("\", "/") + "/src/cache"
+  $out = restic rewrite --forget -vv --dry-run --exclude $upperTree --tag lower
+  Write-Host ("{0,-6} {1}" -f $(if ($out | Select-String -Pattern "^excluding .*cache") { "MATCH" } else { "none" }), $upperTree)
   Write-Host "Expected: the translated /C/... form and 'cache' match; the C:\ form likely does not."
   Write-Host "Snapshot paths:"; restic ls latest
 } finally {
