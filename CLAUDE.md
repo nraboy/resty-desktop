@@ -155,6 +155,7 @@ src-tauri/
 | Page/component behavior, theming detail | `docs/frontend.md` |
 | Tauri command internals not covered by the three docs above | `docs/backend.md` |
 | Before "fixing" something that looks like a bug or inefficiency | `docs/decisions.md` (check the index below first) |
+| Picking up a parked feature (designed, not built) | `docs/proposals/` |
 
 ## Restic Integration
 

@@ -14,6 +14,13 @@ Treat every commit in this window as one span of work, not a sequence of indepen
 - If a commit in this window changes something and a later commit in this window further modifies, fixes, or partially undoes that same change, report only the net outcome as a single entry — never one entry per commit.
 - Only describe something as a fix/improvement to prior behavior (i.e. behavior that existed before `<prev_tag>`) if it actually changes behavior that shipped in `<prev_tag>` or earlier. Work that was introduced and then adjusted entirely within this window is new-window work, not a fix to the previous release — categorize it by its net effect (e.g. under New Features if it nets out to a new capability), not as a Bug Fix.
 
+Leave proposals and documentation changes out of the tag message entirely: they get no bullet, no section, and no mention inside another entry.
+
+- Proposals are anything that only suggests, plans or designs future work (proposal or design write-ups, RFCs, roadmaps). Nothing has shipped, so there is nothing to report.
+- Documentation changes include the README, `CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/`, `.claude/`, pull request templates and code comments.
+- Judge this by what a commit actually changed, not by its title (check with `git log --stat <prev_tag>..HEAD`). If a commit mixes these with real changes to the app, report only the app changes. Text shown inside the app (labels, tooltips, hints) is part of the app, not documentation.
+- Issue numbers referenced only by proposal or documentation work are dropped too.
+
 Categorize the resulting net-effect entries using your best judgement into relevant sections (e.g. New Features, Improvements, Bug Fixes, etc.) — only include sections that have at least one entry.
 
 While reading the full commit messages, watch for GitHub issue references (e.g. `#123`, `GH-123`, `fixes #123`, `closes #123`, or a full `github.com/.../issues/123` URL). If a commit that contributes to a net-effect entry references one or more issue numbers, append them to that entry in parenthesised `(#123)` form (comma-separated if several), e.g. `- Bug fix with short description (#123, #145)`. Only include issue numbers whose commits survive the net-effect collapse above — if the work was reverted within the window, drop its issue references too.
