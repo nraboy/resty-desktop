@@ -183,7 +183,14 @@ export default function Sidebar({ onLock, activityOpen, onToggleActivity }: Side
 
       {appVersion && (
         <div className="px-4 py-3 border-t border-gray-800 max-xl:px-1">
-          <p className="text-xs text-gray-500 text-center max-xl:truncate"><span className="max-xl:hidden">VER </span>{appVersion}</p>
+          <NavLink
+            to="/about"
+            title="About Resty Desktop"
+            aria-label={`Version ${appVersion}, about Resty Desktop`}
+            className="block text-xs text-center text-gray-500 cursor-default max-xl:truncate"
+          >
+            <span className="max-xl:hidden">VER </span>{appVersion}
+          </NavLink>
         </div>
       )}
     </aside>

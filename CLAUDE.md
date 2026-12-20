@@ -19,7 +19,7 @@ its scope. See **Where the detail lives** and **Settled decisions** below.
 | Rust backend | Tauri v2 `#[tauri::command]` |
 | Settings persistence | SQLite (`app_data.db`) via `AppDb` |
 | File picker | `tauri-plugin-dialog` (xdg-desktop-portal backend on Linux, not GTK; see docs/decisions.md) |
-| Shell plugin | `tauri-plugin-shell` — only `open` is exposed (`shell:allow-open`, used for hardcoded http(s) links in App.tsx/SettingsPage.tsx); `"open": true` applies the plugin's default validator (http(s)/mailto/tel only) |
+| Shell plugin | `tauri-plugin-shell` — only `open` is exposed (`shell:allow-open`, used for hardcoded http(s) links in App.tsx/SettingsPage.tsx/AboutPage.tsx); `"open": true` applies the plugin's default validator (http(s)/mailto/tel only) |
 | Memory safety | `zeroize` crate — `MasterKey`/`FullRepository` zeroize sensitive bytes on drop/replace; see docs/data.md |
 | Notifications | `tauri-plugin-notification` — shown on backup start/success (changed or unchanged)/warnings/failure, each gated by a global setting (`commands/notify.rs`) |
 | Window state | `tauri-plugin-window-state` — `SIZE\|POSITION\|MAXIMIZED` only (never `VISIBLE`), restored by hand in `setup()` then `fit_to_monitor`; min window 1024×640, default 1366×800; see docs/decisions.md |
@@ -91,6 +91,7 @@ src/
     ScheduleEditPage.tsx  # Create/edit schedule (cron expr, backup plans); read-only-repo badges
     LogsPage.tsx          # Backup history log; paginated; expandable error rows; Clear Logs (by age or all)
     SettingsPage.tsx      # Theme, tray, launch-at-login, auto-unlock, restic path, default retention, prune all, import/export, cache — see docs/frontend.md and docs/decisions.md
+    AboutPage.tsx         # Version, license, source and maintainer links; reached from the sidebar's version label
 src-tauri/
   src/
     main.rs               # Calls restic_gui_lib::run()
@@ -138,6 +139,7 @@ src-tauri/
 | `/schedules/:scheduleId` | ScheduleEditPage (`scheduleId="new"` for creation) |
 | `/logs` | LogsPage |
 | `/settings` | SettingsPage |
+| `/about` | AboutPage (from the sidebar's version label) |
 
 
 ## Where the detail lives

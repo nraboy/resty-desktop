@@ -23,6 +23,7 @@ import LogsPage from "./pages/LogsPage";
 import SearchPage from "./pages/SearchPage";
 import RepoSearchPage from "./pages/RepoSearchPage";
 import AuthPage from "./pages/AuthPage";
+import AboutPage from "./pages/AboutPage";
 import { isAppSetup, setupMasterPassword, unlockApp, lockApp, tryAutoUnlock, autoUnlockNeedsPromptWarning, setMenuAuthState, activateTray, deactivateTray, showMainWindow, getTrayEnabled, getResticVersion, filePortalMissing } from "./lib/invoke";
 import { MIN_RESTIC_MAJOR, MIN_RESTIC_MINOR, RESTIC_PATH_SAVED_EVENT } from "./lib/config";
 import type { TaskEvent } from "./lib/types";
@@ -396,6 +397,7 @@ export default function App() {
                       <Route path="/schedules/:scheduleId" element={<ScheduleEditPage />} />
                       <Route path="/logs" element={<LogsPage />} />
                       <Route path="/settings" element={<SettingsPage />} />
+                      <Route path="/about" element={<AboutPage />} />
                     </Routes>
                   </ErrorBoundary>
                 </main>
