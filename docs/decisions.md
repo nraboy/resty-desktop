@@ -101,9 +101,12 @@ as-is. Don't re-flag or "fix" them without understanding why first:
     (retry-on-"already locked" logic matches that text). Codes 10–12 exist since restic 0.17, the
     minimum. A genuine cancel is still recognised by the `cancelled` flag, not by code 130.
   - A missing source path is detected by `find_missing_sources` (`symlink_metadata`, `NotFound`
-    only) *after* the run and only on exit 3 — deterministic across OSes/restic versions unlike
-    matching error text, free on clean runs, and can't misreport a path restic did read. Run inside
-    `spawn_blocking` (a hung mount can stall a `stat`).
+    only) *after* every run that saved a snapshot, exit 0 or 3 (`completed_outcome`) —
+    deterministic across OSes/restic versions unlike matching error text, and can't misreport a
+    path restic did read. Run inside `spawn_blocking` (a hung mount can stall a `stat`). **Don't
+    limit it to exit 3:** restic 0.17 and 0.18 exit 0 when a source is missing (3 only since 0.19),
+    so those versions reported a clean success and ran retention; pinned by
+    `a_missing_source_on_a_clean_exit_warns_and_skips_retention` and `restic_live.rs`.
   - **Retention is skipped only for a missing source** (`retention_skipped`). Unreadable files are
     absent from every snapshot alike, so pruning against them is safe; skipping on them would stop a
     chronically-warning plan from ever pruning. A missing source, by contrast, makes this snapshot
@@ -111,7 +114,7 @@ as-is. Don't re-flag or "fix" them without understanding why first:
     and the queue runner and the run's result both read that flag.
   - Per-file errors come from restic's `error` JSON lines. Verified against restic 0.19.1: they
     arrive on **stderr** (not stdout), and a missing source path produces *no* JSON error at all —
-    only the plain line `<path> does not exist, skipping` and exit 3 (exit 1 only when *every*
+    only the plain line `<path> does not exist, skipping` and exit 3 (0 before 0.19; 1 when *every*
     source is missing), which is why missing sources are found by our own `stat`. Both streams are
     parsed (stdout preferred, never summed with stderr); stored capped (`WARNING_CAP`) with the true total counted, and
     the detail loaded on demand (`get_backup_warnings`) so `list_backup_history`'s up-to-1000 rows
@@ -1070,9 +1073,10 @@ Retention is per-repo opt-out of `--prune` (`repositories.defer_prune`); see doc
 and runs `restic forget id1 id2 … [--prune]` (`build_forget_args`), so a ticked "prune" runs once
 for the whole selection instead of once per snapshot (which was expensive on a cloud repo).
 `SnapshotsPage.handleMultiDelete` makes one `deleteSnapshots` call; the single-delete path is the
-one-id case (`deleteSnapshot` wraps it). Restic validates every id before removing any, so a bad id
-fails the whole batch with nothing deleted — there is no half-deleted state and no per-snapshot
-progress (the modal shows an indeterminate bar). An empty list is rejected up front. The task
+one-id case (`deleteSnapshot` wraps it). Recent restic validates every id before removing any, so a
+bad id fails the whole batch with nothing deleted; restic 0.17 skips the unknown id and deletes the
+rest (all of which the user selected) — `restic_live.rs` pins that nothing outside the list is ever
+removed. There is no per-snapshot progress (the modal shows an indeterminate bar). An empty list is rejected up front. The task
 event's `targetId` is the snapshot id only for a one-id call, `None` for a batch. This replaced an
 earlier plan (forget each with `prune = false`, then one trailing `pruneRepo`), which would have
 needed `PruneHandle.busy` handling and its own prune progress/Hide state for no benefit; the

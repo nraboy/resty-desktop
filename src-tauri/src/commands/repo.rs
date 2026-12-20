@@ -365,7 +365,7 @@ pub(crate) fn ensure_can_delete(repo: &FullRepository) -> Result<(), String> {
 /// The fully-configured one-shot `Command` shared by `run_restic_with_path` and
 /// `run_restic_with_timeout` (repository env, password, credentials, TLS/lock flags, null
 /// stdin, no console window).
-fn one_shot_command(repo: &FullRepository, args: Vec<&str>, restic_path: &str) -> std::process::Command {
+pub(crate) fn one_shot_command(repo: &FullRepository, args: Vec<&str>, restic_path: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(restic_path);
     cmd.args(args).env("RESTIC_REPOSITORY", &repo.path);
     apply_repo_flags(&mut cmd, repo);

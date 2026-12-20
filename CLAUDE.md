@@ -2,6 +2,8 @@
 
 A cross-platform desktop client for the Restic CLI backup tool.
 
+Contribution rules for coding agents are in [AGENTS.md](AGENTS.md) — follow them too.
+
 This file is the always-loaded index. Deep rationale for each area lives in `docs/*.md` — read
 the linked doc before touching that area; each doc opens with a "read this before" line stating
 its scope. See **Where the detail lives** and **Settled decisions** below.
@@ -101,6 +103,7 @@ src-tauri/
     cache_warmer.rs       # Background sweep: snapshot refresh + auto-indexing + the ~5-minute orphan-cleanup tick — see docs/concurrency.md
     scheduler.rs          # The backup lane's runner: queued manual runs and due schedules, backup then retention — see docs/concurrency.md and docs/decisions.md
     backup_queue.rs       # One queue for manual and scheduled backups (pure `QueueState`, unit-tested) — see docs/concurrency.md
+    restic_live.rs        # Test-only: the app's restic arg builders and parsers against a real restic (`npm run test:restic`) — see Testing
     commands/
       mod.rs                # get_restic_path(); restic_spawn_error (unit-tested); NoConsole trait for Finder-launched PATH
       auth.rs               # Setup/unlock/lock master password; auto-unlock — see docs/data.md
@@ -239,7 +242,9 @@ proposing a change — several are pinned by a named test or reference a confirm
   failure), logs it with its `snapshot_id` plus `warning_count`/`missing_source_count`/
   `warnings_json`, appends the snapshot to the cache, and notifies under the `Warnings` category.
   A plan source path that no longer exists is a stronger warning (its own wording), found by the
-  app's own post-run `stat` (`find_missing_sources`), not by matching restic's error text.
+  app's own post-run `stat` (`find_missing_sources`), not by matching restic's error text. That
+  check runs on exit **0 as well as 3** (`completed_outcome`): restic before 0.19 exits 0 with a
+  missing source, so don't gate it on the exit code.
   **Retention is skipped only when a source path is missing** — never merely because files were
   unreadable, or a chronically-warning plan (e.g. `/etc` as non-root) would never prune. The backend
   decides this once (`BackupOutcome::retention_skipped`, also carried on the finished `backup` task
@@ -596,9 +601,13 @@ git push origin v0.0.X
 
 - Frontend tests use **Vitest**; test files live alongside source as `src/lib/*.test.ts`.
 - Rust unit tests use `#[cfg(test)]` modules in `lib.rs`, `tasks.rs`, `gpu_compat.rs`, `scheduler.rs`, `backup_queue.rs`, `cache_warmer.rs`, and `commands/{mod,auth,backends,backup_plan,browse,cache,crypto,keychain,notify,purge,repo,repo_locks,rest_probe,schedule,snapshot,tls,transfer,webhook}.rs`.
-- `tests/purge/` checks the restic behavior the purge depends on against a real binary (`verify.sh`,
-  with `RESTIC=` for another version; `verify.ps1` for Windows). Run by hand, as is the ignored
-  `cargo test live_purge -- --ignored`; see docs/restic.md "Purging excluded files".
+- **Real-restic tests** run in CI (`restic-live` job, in `test.yml` and `release.yml`) on the minimum
+  restic and the latest: `src-tauri/src/restic_live.rs` (retention, delete, backup, parsing, locks),
+  `live_purge_round_trip` and `tests/purge/verify.sh`. They are `#[ignore]`d otherwise; locally,
+  `npm run test:restic`, part of `test:all` (`RESTIC=` picks the binary for all but
+  `live_purge`). Bump the latest version and its checksum in both workflows when restic releases.
+  `tests/purge/verify.ps1` (Windows) is still run by hand; see docs/restic.md "Purging excluded files".
+- On pull requests, `tests/ci/flag-test-changes.sh` warns (never fails) about changed or removed tests.
 - Layout tests live in `tests/layout/` (`run.mjs` + `mock.js` + `pages.html`/`modals.html`): the real production
   build in headless Chrome with the Tauri IPC mocked and long-name data, failing on horizontal scroll, clipped
   controls, wrapped short text or a modal escaping its dialog — see docs/frontend.md ("Layout tests"). Needs a
@@ -613,8 +622,9 @@ npm run lint:rust    # cargo clippy --all-targets -- -D warnings
 npm run lint:all     # both of the above
 npm run test:vite   # frontend tests only
 npm run test:rust   # Rust tests only (cargo test)
+npm run test:restic # tests against a real restic (needs one installed)
 npm run test:layout # layout tests: real build in headless Chrome, mocked backend (~15s)
-npm run test:all    # all three
+npm run test:all    # all four (needs restic)
 ```
 
 Linting is deliberately narrow and **is wired into CI** — `.github/workflows/test.yml` runs

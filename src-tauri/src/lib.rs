@@ -2,6 +2,8 @@ mod backup_queue;
 mod cache_warmer;
 mod commands;
 mod gpu_compat;
+#[cfg(test)]
+mod restic_live;
 mod scheduler;
 mod tasks;
 

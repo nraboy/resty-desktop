@@ -201,9 +201,10 @@ pub async fn delete_snapshot(
     Ok(())
 }
 
-/// `restic forget <ids…> [--prune]`. Restic validates every id before deleting any, so a bad
-/// id fails the whole batch with nothing removed.
-fn build_forget_args(snapshot_ids: &[String], prune: bool) -> Vec<String> {
+/// `restic forget <ids…> [--prune]`. Recent restic validates every id before deleting any, so a
+/// bad id fails the whole batch; 0.17 skips the unknown id and removes the others (see
+/// `restic_live.rs`). Either way nothing outside the list is removed.
+pub(crate) fn build_forget_args(snapshot_ids: &[String], prune: bool) -> Vec<String> {
     let mut args = vec!["forget".to_string()];
     args.extend(snapshot_ids.iter().cloned());
     if prune {
@@ -783,10 +784,11 @@ pub(crate) fn normalize_source(p: &str, windows: bool) -> String {
 /// OSes and restic versions, unlike matching restic's error text. Blocking `stat`s: call from
 /// `spawn_blocking` only (a hung network mount can stall one indefinitely).
 pub(crate) fn find_missing_sources(paths: &[String], files_from: &[String]) -> Vec<String> {
+    // Positional paths are not trimmed: restic gets them as they are.
     let mut candidates: Vec<String> = paths
         .iter()
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
+        .filter(|p| !p.trim().is_empty())
+        .cloned()
         .collect();
     for file in files_from {
         // Best-effort: an unreadable list file fails the backup on its own, not here.
@@ -844,8 +846,41 @@ pub(crate) fn assemble_warnings(
     (list, warning_count, missing_count)
 }
 
+/// The outcome of a run that saved its snapshot (`Success` or `Warnings`). Blocking `stat`s:
+/// call from `spawn_blocking` only.
+pub(crate) fn completed_outcome(
+    exit: &BackupExit,
+    snapshot_id: Option<String>,
+    summary_line: String,
+    paths: &[String],
+    files_from: &[String],
+    restic_warns: WarningCollector,
+    append_only: bool,
+) -> BackupOutcome {
+    // Checked on exit 0 too: restic before 0.19 exits 0 when a source is missing.
+    // Stat after the run (not before): it can't misreport a path that was there when restic
+    // read it.
+    let missing = find_missing_sources(paths, files_from);
+    let restic_warns = match exit {
+        BackupExit::Warnings => restic_warns,
+        _ => WarningCollector::default(),
+    };
+    let (warnings, warning_count, missing_source_count) =
+        assemble_warnings(&missing, restic_warns, cfg!(target_os = "windows"));
+    let reason = retention_skip_reason(missing_source_count, append_only);
+    BackupOutcome {
+        snapshot_id,
+        warning_count,
+        missing_source_count,
+        warnings,
+        retention_skipped: reason.is_some(),
+        retention_skipped_reason: reason,
+        summary_line,
+    }
+}
+
 /// `snapshot_id` from a restic `summary` line, if present and non-empty.
-fn summary_snapshot_id(summary_line: Option<&str>) -> Option<String> {
+pub(crate) fn summary_snapshot_id(summary_line: Option<&str>) -> Option<String> {
     let v = serde_json::from_str::<serde_json::Value>(summary_line?).ok()?;
     v.get("snapshot_id")
         .and_then(|s| s.as_str())
@@ -1126,40 +1161,19 @@ pub async fn execute_backup(
             // set in a race (e.g. Stop clicked just as restic finished) — the backup genuinely
             // completed and must not be reported as cancelled (which would also discard a valid
             // summary_line).
-            match exit {
-                BackupExit::Success => {
-                    let reason = retention_skip_reason(0, repo_for_spawn.append_only);
-                    return Ok(BackupOutcome {
-                        snapshot_id,
-                        warning_count: 0,
-                        missing_source_count: 0,
-                        warnings: Vec::new(),
-                        retention_skipped: reason.is_some(),
-                        retention_skipped_reason: reason,
-                        summary_line: summary_line.unwrap_or_default(),
-                    });
-                }
-                BackupExit::Warnings => {
-                    // Prefer the structured stdout stream; stderr is the fallback, never summed
-                    // with it (restic reports each error once, so summing could only double-count).
-                    let restic_warns = if stdout_warns.total > 0 { stdout_warns } else { stderr_warns };
-                    // Stat after the run (not before): costs nothing on clean runs and can't
-                    // misreport a path that was there when restic read it.
-                    let missing = find_missing_sources(&paths_inner, &files_from_inner);
-                    let (warnings, warning_count, missing_source_count) =
-                        assemble_warnings(&missing, restic_warns, cfg!(target_os = "windows"));
-                    let reason = retention_skip_reason(missing_source_count, repo_for_spawn.append_only);
-                    return Ok(BackupOutcome {
-                        snapshot_id,
-                        warning_count,
-                        missing_source_count,
-                        warnings,
-                        retention_skipped: reason.is_some(),
-                        retention_skipped_reason: reason,
-                        summary_line: summary_line.unwrap_or_default(),
-                    });
-                }
-                BackupExit::Failure { .. } => {}
+            if !matches!(exit, BackupExit::Failure { .. }) {
+                // Prefer the structured stdout stream; stderr is the fallback, never summed
+                // with it (restic reports each error once, so summing could only double-count).
+                let restic_warns = if stdout_warns.total > 0 { stdout_warns } else { stderr_warns };
+                return Ok(completed_outcome(
+                    &exit,
+                    snapshot_id,
+                    summary_line.unwrap_or_default(),
+                    &paths_inner,
+                    &files_from_inner,
+                    restic_warns,
+                    repo_for_spawn.append_only,
+                ));
             }
 
             if cancelled_arc.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1920,7 +1934,7 @@ pub(crate) fn non_blank_tags(tags: &[String]) -> Vec<String> {
 
 /// `prune` appends `--prune`; a repo with `defer_prune` set passes `false` so retention only
 /// forgets and storage is reclaimed by an explicit prune (issue #49).
-fn build_retention_args(
+pub(crate) fn build_retention_args(
     tags: &[String],
     paths: &[String],
     retention: &RetentionPolicy,
@@ -2257,7 +2271,7 @@ mod tests {
         check_retention_scope, has_effective_retention, non_blank_tags, normalize_pack_size,
         parse_diff_output, validate_snapshot_id, BackupOptions,
         assemble_warnings, backup_error_fields, classify_backup_exit, files_from_entries,
-        find_missing_sources, normalize_source, parse_backup_error_line, BackupExit,
+        completed_outcome, find_missing_sources, normalize_source, parse_backup_error_line, BackupExit,
         WarningCollector, WARNING_CAP, WARNING_MSG_MAX,
     };
     use crate::commands::cache::{BackupPlan, ExcludeFile, RetentionPolicy};
@@ -3014,6 +3028,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
 
         assert_eq!(missing, vec![gone.display().to_string(), gone_in_list.display().to_string()]);
+    }
+
+    /// restic before 0.19 exits 0 when a source is missing.
+    #[test]
+    fn a_missing_source_on_a_clean_exit_warns_and_skips_retention() {
+        let here = std::env::temp_dir().display().to_string();
+        let gone = std::env::temp_dir().join("resty-never-created").display().to_string();
+        let run = |paths: &[String]| {
+            completed_outcome(&BackupExit::Success, Some("id".into()), String::new(), paths, &[], WarningCollector::default(), false)
+        };
+
+        let outcome = run(&[here.clone(), gone]);
+        assert_eq!((outcome.warning_count, outcome.missing_source_count), (1, 1));
+        assert!(outcome.retention_skipped && outcome.warnings[0].missing_source);
+
+        let clean = run(&[here]);
+        assert_eq!((clean.warning_count, clean.missing_source_count), (0, 0));
+        assert!(!clean.retention_skipped);
     }
 
     #[test]
