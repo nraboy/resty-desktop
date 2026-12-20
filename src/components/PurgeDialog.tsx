@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Button from "./Button";
 import Modal from "./Modal";
 import ProgressBar from "./ProgressBar";
 import Spinner from "./Spinner";
-import TruncatedText from "./TruncatedText";
 import { useActivity } from "../lib/activity";
 import { formatDate } from "../lib/format";
 import { cancelPurge, checkPurge, getPurgeSummary, runPurge } from "../lib/invoke";
@@ -66,21 +65,12 @@ function TouchedSnapshots({ snapshots, total }: { snapshots: TouchedSnapshot[]; 
   return (
     <div>
       <p className="text-sm text-gray-200 mb-1">Snapshots that would change</p>
-      <ul className="max-h-40 overflow-y-auto rounded-md border border-gray-700 px-3 py-2 text-xs space-y-2">
+      <ul className="max-h-40 overflow-y-auto rounded-md border border-gray-700 px-3 py-2 text-xs space-y-1">
         {[...snapshots].sort(byNewest).map((s) => (
-          <li key={s.id} className="min-w-0">
-            <div className="flex items-baseline gap-2 min-w-0">
-              <span className="font-mono text-gray-300 flex-shrink-0">{s.shortId}</span>
-              {s.time && <span className="text-gray-400 flex-shrink-0 whitespace-nowrap">{formatDate(s.time)}</span>}
-              <TruncatedText as="span" className="truncate min-w-0 text-gray-400" text={s.hostname} />
-              {s.emptied && (
-                <span className="ml-auto flex-shrink-0 whitespace-nowrap text-amber-300">would be deleted</span>
-              )}
-            </div>
-            <TruncatedText
-              className="truncate text-gray-500"
-              text={[s.paths.join(", "), s.tags.length ? `tags: ${s.tags.join(", ")}` : ""].filter(Boolean).join(" · ")}
-            />
+          <li key={s.id} className="flex items-baseline gap-3">
+            <span className="font-mono text-gray-300">{s.shortId}</span>
+            {s.time && <span className="text-gray-400 whitespace-nowrap">{formatDate(s.time)}</span>}
+            {s.emptied && <span className="ml-auto whitespace-nowrap text-amber-300">would be deleted</span>}
           </li>
         ))}
         {more > 0 && <li className="text-gray-500">and {more.toLocaleString()} more</li>}
@@ -105,6 +95,12 @@ export default function PurgeDialog({
   // Never remembered: skipping the preview is a choice made each time.
   const [skipCheck, setSkipCheck] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const skipWarning = useRef<HTMLParagraphElement>(null);
+
+  // The warning appears under the checkbox, which can be below the fold on a short window.
+  useEffect(() => {
+    if (skipCheck) skipWarning.current?.scrollIntoView({ block: "nearest" });
+  }, [skipCheck]);
 
   useEffect(() => {
     let cancelled = false;
@@ -219,7 +215,7 @@ export default function PurgeDialog({
                   <span>Skip dry run</span>
                 </label>
                 {skipCheck && (
-                  <p className="text-sm text-amber-300">
+                  <p ref={skipWarning} className="text-sm text-amber-300">
                     Files matching these rules will be permanently removed from{" "}
                     {plural(summary.scopedCount, "snapshot")} without a preview.
                   </p>

@@ -141,6 +141,8 @@ restic runs the dialog can't be dismissed; Stop is the only way out (a stopped c
 ready). Progress comes from `activePurge`; the Activity row has no Stop on purpose.
 The report lists the snapshots that would change above the files that would be removed (capped at
 1000 by the backend, sorted newest first on the client, emptied ones marked "would be deleted").
+Each entry is just the short ID and date (host, paths and tags made the box too busy to scan).
+Ticking "Skip dry run" scrolls its warning into view, since it appears below the checkbox.
 
 ### `Modal.tsx`
 

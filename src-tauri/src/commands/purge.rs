@@ -321,12 +321,6 @@ pub(crate) struct ListedSnapshot {
     id: String,
     #[serde(default)]
     time: Option<String>,
-    #[serde(default)]
-    hostname: Option<String>,
-    #[serde(default)]
-    paths: Option<Vec<String>>,
-    #[serde(default)]
-    tags: Option<Vec<String>>,
 }
 
 fn ids_of(listed: &[ListedSnapshot]) -> Vec<String> {
@@ -339,9 +333,6 @@ pub struct TouchedSnapshot {
     pub id: String,
     pub short_id: String,
     pub time: String,
-    pub hostname: String,
-    pub paths: Vec<String>,
-    pub tags: Vec<String>,
     /// The rewrite would leave it empty, so restic would delete it.
     pub emptied: bool,
 }
@@ -361,9 +352,6 @@ pub(crate) fn touched_snapshots(
             id: s.id.clone(),
             short_id: s.id.chars().take(8).collect(),
             time: s.time.clone().unwrap_or_default(),
-            hostname: s.hostname.clone().unwrap_or_default(),
-            paths: s.paths.clone().unwrap_or_default(),
-            tags: s.tags.clone().unwrap_or_default(),
             emptied: emptied.iter().any(|short| s.id.starts_with(short.as_str())),
         })
         .collect()
@@ -944,8 +932,7 @@ mod tests {
         let t = touched_snapshots(&l, &changed, &emptied);
         assert_eq!(t.iter().map(|s| s.short_id.as_str()).collect::<Vec<_>>(), ["d88eb474", "05566136"]);
         assert_eq!((t[0].emptied, t[1].emptied), (false, true));
-        assert_eq!(t[0].tags, strings(&["t"]));
-        assert!(t[1].tags.is_empty());
+        assert_eq!(t[0].time, "2026-12-19T14:32:57-08:00");
     }
 
     fn parse(output: &str) -> RewriteLog {

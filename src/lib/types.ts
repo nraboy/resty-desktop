@@ -339,9 +339,6 @@ export interface TouchedSnapshot {
   shortId: string;
   /** RFC 3339 from restic; "" if restic didn't report it. */
   time: string;
-  hostname: string;
-  paths: string[];
-  tags: string[];
   emptied: boolean;
 }
 
