@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { diffSnapshots, getRestorePath, restorePath as restorePathInvoke } from "../lib/invoke";
@@ -60,12 +60,18 @@ export default function DiffPage() {
     getRestorePath().then(setDefaultTargetDir).catch(() => {});
   }, []);
 
+  // Bumped on every navigation, so a "Show more" still pending for the directory just left can't
+  // touch the error or loading state of the one now shown.
+  const listingScope = useRef(0);
+
   useEffect(() => {
     if (!repoId || !snapshotA || !snapshotB) return;
     // A slow older request must not overwrite the pair or directory the user navigated to since.
     // Only the first request for a pair runs `restic diff`; each directory after that is a cache read.
     let cancelled = false;
+    listingScope.current += 1;
     setLoading(true);
+    setLoadingMore(false);
     setError("");
     diffSnapshots(repoId, snapshotA, snapshotB, currentPath, 0, PAGE_SIZE)
       .then((data) => { if (!cancelled) setListing({ path: currentPath, data }); })
@@ -78,7 +84,9 @@ export default function DiffPage() {
     if (!repoId || !snapshotA || !snapshotB || !listing) return;
     const { path } = listing;
     const offset = listing.data.children.length;
+    const scope = listingScope.current;
     setLoadingMore(true);
+    setError("");
     try {
       const next = await diffSnapshots(repoId, snapshotA, snapshotB, path, offset, PAGE_SIZE);
       // Append only onto the exact page this request continued from.
@@ -88,9 +96,9 @@ export default function DiffPage() {
           : prev
       );
     } catch (err) {
-      setError(String(err));
+      if (listingScope.current === scope) setError(String(err));
     } finally {
-      setLoadingMore(false);
+      if (listingScope.current === scope) setLoadingMore(false);
     }
   };
 

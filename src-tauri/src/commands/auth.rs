@@ -190,6 +190,8 @@ pub fn reset_app(
     // Before the wipe, so queued runs can't start against a reset database.
     crate::scheduler::cancel_all_queued(&app);
     db.reset_all()?;
+    // Process-owned, so reset_all can't reach it: a cached diff's paths would outlive the wipe.
+    app.state::<super::snapshot::DiffCache>().clear();
     // Best-effort: the autostart entry lives in the OS (LaunchAgent plist / HKCU Run value /
     // XDG .desktop), not in app_settings, so reset_all can't reach it. Left behind, the machine
     // would keep launching the app at login with no way to turn it off from Settings — the

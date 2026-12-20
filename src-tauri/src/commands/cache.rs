@@ -2319,6 +2319,24 @@ impl AppDb {
         Ok(count > 0)
     }
 
+    /// Whether every id in `snapshot_ids` is still in this repo's `snapshots_cache`. Gates
+    /// `DiffCache` hits, so a diff of a snapshot deleted or forgotten since is never reused.
+    pub fn snapshots_listed(&self, repo_id: &str, snapshot_ids: &[&str]) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM snapshots_cache WHERE repo_id = ?1 AND snapshot_id = ?2)")
+            .map_err(|e| e.to_string())?;
+        for id in snapshot_ids {
+            let listed: bool = stmt
+                .query_row(params![repo_id, id], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if !listed {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Returns cached snapshots for a repo as structs directly — no JSON string
     /// round-trip (the caller previously re-parsed a serialized string this method
     /// produced; see `list_snapshots` in `snapshot.rs`).
@@ -4148,6 +4166,24 @@ mod tests {
         // Untouched: another repo's row, and this same call must not touch
         // indexed_snapshots/browse_cache_files/browse_cache_status at all.
         assert_eq!(db.get_snapshots_vec(repo2).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn snapshots_listed_requires_every_id_in_this_repo() {
+        let db = test_db();
+        seed_repo(&db, "repo1");
+        seed_repo(&db, "repo2");
+        db.set_snapshots(
+            "repo1",
+            &format!("[{},{}]", snapshot_json("aaaa111100000000", None), snapshot_json("bbbb222200000000", None)),
+        )
+        .unwrap();
+        seed_snapshot(&db, "repo2", "cccc333300000000");
+
+        assert!(db.snapshots_listed("repo1", &["aaaa111100000000", "bbbb222200000000"]).unwrap());
+        assert!(!db.snapshots_listed("repo1", &["aaaa111100000000", "cccc333300000000"]).unwrap());
+        db.remove_snapshot_from_cache("repo1", "bbbb222200000000").unwrap();
+        assert!(!db.snapshots_listed("repo1", &["aaaa111100000000", "bbbb222200000000"]).unwrap());
     }
 
     #[test]

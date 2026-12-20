@@ -422,24 +422,44 @@ impl ParsedDiff {
 }
 
 /// The most recent `diff_snapshots` result, so opening directories and "Show more" don't
-/// re-run `restic diff`. Keyed by repo + both snapshot ids — snapshot ids are content hashes,
-/// so a cached diff can't go stale. Holds one diff only: a huge one is hundreds of MB of paths,
-/// and DiffPage shows one pair at a time. Dropped on lock (`lock_app`).
+/// re-run `restic diff`. Keyed by repo id + its current path + both snapshot ids — snapshot ids
+/// are content hashes, so a cached diff can't go stale; `diff_snapshots` additionally re-resolves
+/// the repo and requires both snapshots still listed before reusing it. Holds one diff only: a
+/// huge one is hundreds of MB of paths, and DiffPage shows one pair at a time. Dropped on lock
+/// (`lock_app`) and reset (`reset_app`).
 #[derive(Default)]
-pub struct DiffCache(std::sync::Mutex<Option<(String, std::sync::Arc<ParsedDiff>)>>);
+pub struct DiffCache(std::sync::Mutex<DiffCacheInner>);
+
+#[derive(Default)]
+struct DiffCacheInner {
+    /// Bumped by every `clear`. A miss captures it before checking the master key and `put`
+    /// only stores if it's unchanged, so a diff started before a lock can't repopulate the
+    /// cache after it.
+    generation: u64,
+    entry: Option<(String, std::sync::Arc<ParsedDiff>)>,
+}
 
 impl DiffCache {
-    fn get(&self, key: &str) -> Option<std::sync::Arc<ParsedDiff>> {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().filter(|(k, _)| k == key).map(|(_, diff)| diff.clone())
+    fn generation(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).generation
     }
 
-    fn put(&self, key: String, diff: std::sync::Arc<ParsedDiff>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, diff));
+    fn get(&self, key: &str) -> Option<std::sync::Arc<ParsedDiff>> {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.entry.as_ref().filter(|(k, _)| k == key).map(|(_, diff)| diff.clone())
+    }
+
+    fn put(&self, generation: u64, key: String, diff: std::sync::Arc<ParsedDiff>) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation == generation {
+            guard.entry = Some((key, diff));
+        }
     }
 
     pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.entry = None;
     }
 }
 
@@ -464,13 +484,22 @@ pub async fn diff_snapshots(
 ) -> Result<DiffListing, String> {
     validate_snapshot_id(&snapshot_a)?;
     validate_snapshot_id(&snapshot_b)?;
+    // Captured before the master-key check: a lock that lands after this point bumps it, so
+    // this call's `put` is refused even if the restic run below completes.
+    let generation = diff_cache.generation();
     let key = master_key.get()?;
-    let cache_key = format!("{repo_id}:{snapshot_a}:{snapshot_b}");
+    // Resolved on every call, hit or miss: a removed repo fails here, and a changed path
+    // changes the key.
+    let repo = db.get_full_repo(&repo_id, &key)?;
+    let cache_key = format!("{repo_id}\n{}\n{snapshot_a}\n{snapshot_b}", repo.path);
+    let cached = match diff_cache.get(&cache_key) {
+        Some(diff) if db.snapshots_listed(&repo_id, &[&snapshot_a, &snapshot_b])? => Some(diff),
+        _ => None,
+    };
 
-    let diff = match diff_cache.get(&cache_key) {
+    let diff = match cached {
         Some(diff) => diff,
         None => {
-            let repo = db.get_full_repo(&repo_id, &key)?;
             let restic_path = super::get_restic_path(&db);
             let task_ctx = OperationCtx::new(
                 app,
@@ -499,7 +528,7 @@ pub async fn diff_snapshots(
             let diff = tauri::async_runtime::spawn_blocking(move || std::sync::Arc::new(parse_diff_output(&stdout)))
                 .await
                 .map_err(|e| e.to_string())?;
-            diff_cache.put(cache_key, diff.clone());
+            diff_cache.put(generation, cache_key, diff.clone());
             diff
         }
     };
@@ -3054,6 +3083,19 @@ mod tests {
         assert_eq!(page.children.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         assert_eq!((page.total_added, page.total_removed, page.total_modified), (2, 1, 1));
         assert!(diff.listing("", 10, 2).children.is_empty());
+    }
+
+    #[test]
+    fn diff_cache_refuses_a_put_from_before_a_clear() {
+        let cache = super::DiffCache::default();
+        let stale = cache.generation();
+        cache.clear();
+        cache.put(stale, "k".into(), std::sync::Arc::new(parse_diff_output("+    /a\n")));
+        assert!(cache.get("k").is_none());
+
+        let current = cache.generation();
+        cache.put(current, "k".into(), std::sync::Arc::new(parse_diff_output("+    /a\n")));
+        assert!(cache.get("k").is_some());
     }
 
     // ── mirror queue ─────────────────────────────────────────────────────────
