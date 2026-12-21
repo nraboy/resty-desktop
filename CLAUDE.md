@@ -431,6 +431,12 @@ proposing a change — several are pinned by a named test or reference a confirm
 - Retention **keep tags** (`--keep-tag`, issue #58) are "any of" only, and an exemption, never a rule of
   their own: `has_effective_retention` ignores them and the editor requires a count and rejects the
   plan's own tags (`withKeepTags`). Don't add the "all of" form — see docs/restic.md "Keep tags"
+- A **new** backup plan opens with this app's own data folders already in its exclude patterns
+  (`get_app_data_excludes`: app data, local data and cache dirs, resolved per platform and de-duplicated),
+  so backing up `~/Library`, `~` or `%APPDATA%` never sweeps in the live, potentially huge
+  `app_data.db`. A creation-time prefill like the default retention policy: ordinary removable
+  patterns, never applied at run time, and existing plans and imports are left alone. Duplicated plans
+  keep the source plan's excludes as-is. Don't make it an implicit arg-builder exclude (hidden behavior)
 - The Settings **default retention policy** (issue #48) is a **creation-time template**, off and
   empty by default: the plan editor copies it into a *new* plan's fields and nothing reads it at
   backup/`forget` time. Don't turn it into run-time inheritance — retention deletes snapshots, so a

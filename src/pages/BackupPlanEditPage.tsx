@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   checkFullDiskAccess,
+  getAppDataExcludes,
   getDefaultRetention,
   listBackupPlans,
   openFullDiskAccessSettings,
@@ -251,6 +252,14 @@ export default function BackupPlanEditPage() {
           }
         } else {
           if (allRepos.length > 0) setRepoId(allRepos[0].id);
+          // New plans only: exclude this app's own data folders so backing up a parent
+          // (~/Library, ~, %APPDATA%) never sweeps in the live, potentially huge database.
+          // Ordinary, removable patterns; existing plans and imports are left alone.
+          const own = await getAppDataExcludes().catch(() => [] as string[]);
+          if (own.length > 0) {
+            setExcludeItems(own);
+            setExcludeText(own.join("\n"));
+          }
           // New plans only: seed retention from Settings' default policy. A failed load prefills
           // nothing — the safe direction, since retention deletes snapshots.
           const def = await getDefaultRetention().catch(() => null);

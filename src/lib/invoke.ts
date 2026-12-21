@@ -155,6 +155,10 @@ export const getCompression = (): Promise<string> =>
 export const setCompression = (value: string): Promise<void> =>
   invoke("set_compression", { value });
 
+/** This app's own data/cache folders, as exclude patterns pre-filled into a new backup plan. */
+export const getAppDataExcludes = (): Promise<string[]> =>
+  invoke("get_app_data_excludes");
+
 export const getRestorePath = (): Promise<string> =>
   invoke("get_restore_path");
 

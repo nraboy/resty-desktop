@@ -1070,6 +1070,32 @@ pub fn get_restore_path(app: tauri::AppHandle, db: State<'_, AppDb>) -> Result<S
     Ok(default_path)
 }
 
+/// Folders holding this app's own state (the SQLite index, caches, web view data), as exclude
+/// patterns for a *new* backup plan. A plan whose source covers `~/Library`, `~`, `%APPDATA%`
+/// and the like would otherwise sweep the (potentially huge, live) database into the repository.
+/// Order-preserving and de-duplicated, since macOS and Linux resolve the data and local-data
+/// folders to the same place.
+fn app_data_exclude_paths(dirs: impl IntoIterator<Item = Option<std::path::PathBuf>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dir in dirs.into_iter().flatten() {
+        let p = dir.to_string_lossy().into_owned();
+        if !p.is_empty() && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn get_app_data_excludes(app: tauri::AppHandle) -> Vec<String> {
+    let path = app.path();
+    app_data_exclude_paths([
+        path.app_data_dir().ok(),
+        path.app_local_data_dir().ok(),
+        path.app_cache_dir().ok(),
+    ])
+}
+
 #[tauri::command]
 pub fn set_restore_path(db: State<'_, AppDb>, path: String) -> Result<(), String> {
     db.set_setting("restore_path", path.trim())
@@ -1698,6 +1724,18 @@ pub fn open_full_disk_access_settings() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn app_data_excludes_drop_missing_and_duplicate_dirs() {
+        use std::path::PathBuf;
+        let got = super::app_data_exclude_paths([
+            Some(PathBuf::from("/data/app")),
+            None,
+            Some(PathBuf::from("/data/app")),
+            Some(PathBuf::from("/cache/app")),
+        ]);
+        assert_eq!(got, vec!["/data/app".to_string(), "/cache/app".to_string()]);
+    }
+
     use super::{build_cancellable_command, run_cancellable_attempt, LineSink, ResticAttempt, PRUNE_ARGS};
     use super::{
         apply_backend_env, apply_from_repo_flags, apply_from_repo_password, apply_repo_flags,
