@@ -352,12 +352,9 @@ pub struct DiffListing {
 
 /// Parses `restic diff`'s plain-text output — a modifier column (`+`, `-`, or a mix of
 /// `M`/`T`/`U`/`?`, e.g. `M?` for suspected bitrot) then the path, directories ending in `/` —
-/// into a `ParsedDiff`. Anything else (the header, the trailing stats block) is skipped. Pure —
-/// no restic call — so it's tested on captured stdout instead of a real restic binary.
-fn parse_diff_output(stdout: &str) -> ParsedDiff {
-    parse_diff_output_capped(stdout, DIFF_ENTRY_CAP)
-}
-
+/// into a `ParsedDiff`, keeping at most `cap` entries (totals are always complete). Anything
+/// else (the header, the trailing stats block) is skipped. Pure — no restic call — so it's
+/// tested on captured stdout instead of a real restic binary.
 fn parse_diff_output_capped(stdout: &str, cap: usize) -> ParsedDiff {
     let mut too_large = false;
     let mut entries: Vec<DiffEntry> = Vec::new();
@@ -2486,12 +2483,16 @@ mod tests {
     use super::{
         build_backup_args, build_exclude_args, build_list_file_args, build_retention_args,
         check_retention_scope, has_effective_retention, non_blank_tags, normalize_pack_size,
-        parse_diff_output, parse_diff_output_capped, validate_snapshot_id, BackupOptions,
+        parse_diff_output_capped, validate_snapshot_id, BackupOptions, ParsedDiff, DIFF_ENTRY_CAP,
         assemble_warnings, backup_error_fields, classify_backup_exit, files_from_entries,
         completed_outcome, find_missing_sources, normalize_source, parse_backup_error_line, BackupExit,
         WarningCollector, WARNING_CAP, WARNING_MSG_MAX, build_path_scope_args,
     };
     use crate::commands::cache::{BackupPlan, ExcludeFile, RetentionPolicy};
+
+    fn parse_diff_output(stdout: &str) -> ParsedDiff {
+        parse_diff_output_capped(stdout, DIFF_ENTRY_CAP)
+    }
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
