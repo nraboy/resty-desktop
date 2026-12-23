@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { diffSnapshots, getRestorePath, restorePath as restorePathInvoke } from "../lib/invoke";
+import { clearDiffCache, diffSnapshots, getRestorePath, restorePath as restorePathInvoke } from "../lib/invoke";
 import type { DiffChange, DiffListing, DiffNode, Snapshot } from "../lib/types";
 import Button from "../components/Button";
 import EmptyState from "../components/EmptyState";
@@ -58,6 +58,8 @@ export default function DiffPage() {
 
   useEffect(() => {
     getRestorePath().then(setDefaultTargetDir).catch(() => {});
+    // The backend keeps the whole diff for this page's directory requests; release it on leave.
+    return () => { clearDiffCache().catch(() => {}); };
   }, []);
 
   // Bumped on every navigation, so a "Show more" still pending for the directory just left can't
@@ -81,7 +83,7 @@ export default function DiffPage() {
   }, [repoId, snapshotA, snapshotB, currentPath]);
 
   const loadMore = async () => {
-    if (!repoId || !snapshotA || !snapshotB || !listing) return;
+    if (!repoId || !snapshotA || !snapshotB || !listing || loading) return;
     const { path } = listing;
     const offset = listing.data.children.length;
     const scope = listingScope.current;
@@ -186,6 +188,11 @@ export default function DiffPage() {
 
           {totalChanges === 0 ? (
             <EmptyState title="No differences" description="These two snapshots are identical." />
+          ) : result.tooLarge ? (
+            <EmptyState
+              title="Too large to browse"
+              description="This comparison has too many changes to list. The totals above are complete."
+            />
           ) : (
             <>
               {/* Breadcrumb */}
@@ -276,7 +283,7 @@ export default function DiffPage() {
                   {remaining > 0 && (
                     <div className="flex items-center justify-center gap-3 mt-3 text-sm text-gray-500">
                       <span>Showing {children.length.toLocaleString()} of {listing.data.totalChildren.toLocaleString()}</span>
-                      <Button variant="secondary" size="sm" loading={loadingMore} onClick={loadMore}>
+                      <Button variant="secondary" size="sm" loading={loadingMore} disabled={loading} onClick={loadMore}>
                         Show {Math.min(remaining, PAGE_SIZE).toLocaleString()} more
                       </Button>
                     </div>

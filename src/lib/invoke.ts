@@ -294,6 +294,8 @@ export const diffSnapshots = (
 ): Promise<DiffListing> =>
   invoke("diff_snapshots", { repoId, snapshotA, snapshotB, path, offset, limit });
 
+export const clearDiffCache = (): Promise<void> => invoke("clear_diff_cache");
+
 export const forgetByPlan = (
   repoId: string,
   tags: string[],

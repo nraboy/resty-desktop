@@ -388,6 +388,8 @@ export interface DiffListing {
   totalModified: number;
   children: DiffNode[];
   totalChildren: number;
+  /** Over the backend's entry cap: totals only, no children. */
+  tooLarge: boolean;
 }
 
 export interface RetentionPolicy {

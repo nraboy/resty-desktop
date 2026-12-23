@@ -104,7 +104,7 @@
         const [name, ...deeper] = f.path.slice(prefix.length).split("/");
         if (!children.has(name)) children.set(name, { name, fullPath: prefix + name, isDir: deeper.length > 0 || f.type === "dir", change: ["added", "removed", "modified"][i % 3] });
       });
-      return { totalAdded: 2, totalRemoved: 2, totalModified: 2, children: [...children.values()], totalChildren: children.size + 1200 };
+      return { totalAdded: 2, totalRemoved: 2, totalModified: 2, children: [...children.values()], totalChildren: children.size + 1200, tooLarge: false };
     },
     get_snapshot_stats: () => ({ totalSize: 123456789, totalFileCount: 4242 }),
     get_purge_summary: () => ({

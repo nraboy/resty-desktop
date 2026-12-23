@@ -330,7 +330,7 @@ File search across every indexed snapshot in a repo at /snapshots/:repoId/search
 
 ### `DiffPage.tsx`
 
-Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; fetches one directory's children at a time from `diff_snapshots` (the backend keeps the whole diff, so there's no entry cap — see docs/restic.md), 500 rows per page with "Show N more" for a huge directory; a response for a directory the user has already left is dropped; clicking a folder row opens it (#65); summary bar; restore from diff
+Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; fetches one directory's children at a time from `diff_snapshots` (the backend keeps the whole diff up to 5,000,000 entries; above that it returns totals only and the page shows a "too large to browse" notice — see docs/restic.md), 500 rows per page with "Show N more" for a huge directory (disabled while a directory's first page is loading); a response for a directory the user has already left is dropped; leaving the page calls `clear_diff_cache`; clicking a folder row opens it (#65); summary bar; restore from diff
 
 ### `BackupPlansPage.tsx`
 

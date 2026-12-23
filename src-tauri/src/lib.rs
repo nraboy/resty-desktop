@@ -663,6 +663,7 @@ pub fn run() {
             snapshot::cancel_backup,
             snapshot::get_backup_queue,
             snapshot::diff_snapshots,
+            snapshot::clear_diff_cache,
             // browse
             browse::list_files,
             browse::restore_path,

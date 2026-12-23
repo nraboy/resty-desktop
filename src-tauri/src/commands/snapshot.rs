@@ -142,11 +142,13 @@ async fn run_restic_blocking_retrying_on_lock(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // injected State handles + IPC parameters
 pub async fn delete_snapshot(
     app: tauri::AppHandle,
     db: State<'_, AppDb>,
     master_key: State<'_, MasterKey>,
     repo_locks: State<'_, RepoLocks>,
+    diff_cache: State<'_, DiffCache>,
     repo_id: String,
     snapshot_ids: Vec<String>,
     prune: bool,
@@ -198,6 +200,7 @@ pub async fn delete_snapshot(
     for id in &snapshot_ids {
         let _ = db.remove_snapshot_from_cache(&repo_id, id);
     }
+    diff_cache.clear();
     Ok(())
 }
 
@@ -306,11 +309,17 @@ struct DiffEntry {
     change: DiffChange,
 }
 
+/// Most diff entries kept for browsing (~135 MB per million paths). Above it only the totals
+/// are kept, and DiffPage shows a "too large to browse" notice instead of a partial tree.
+const DIFF_ENTRY_CAP: usize = 5_000_000;
+
 /// A whole `restic diff`, parsed once. `entries` is sorted by path, so everything under one
-/// directory is a single contiguous range that `listing` binary-searches to.
+/// directory is a single contiguous range that `listing` binary-searches to. Empty when
+/// `too_large`, which leaves only the totals.
 #[derive(Debug)]
 pub struct ParsedDiff {
     entries: Vec<DiffEntry>,
+    too_large: bool,
     total_added: u32,
     total_removed: u32,
     total_modified: u32,
@@ -336,6 +345,8 @@ pub struct DiffListing {
     pub total_modified: u32,
     pub children: Vec<DiffNode>,
     pub total_children: u32,
+    /// More than `DIFF_ENTRY_CAP` entries: totals only, no children.
+    pub too_large: bool,
 }
 
 /// Parses `restic diff`'s plain-text output — a modifier column (`+`, `-`, or a mix of
@@ -343,6 +354,11 @@ pub struct DiffListing {
 /// into a `ParsedDiff`. Anything else (the header, the trailing stats block) is skipped. Pure —
 /// no restic call — so it's tested on captured stdout instead of a real restic binary.
 fn parse_diff_output(stdout: &str) -> ParsedDiff {
+    parse_diff_output_capped(stdout, DIFF_ENTRY_CAP)
+}
+
+fn parse_diff_output_capped(stdout: &str, cap: usize) -> ParsedDiff {
+    let mut too_large = false;
     let mut entries: Vec<DiffEntry> = Vec::new();
     let mut total_added = 0u32;
     let mut total_removed = 0u32;
@@ -367,11 +383,19 @@ fn parse_diff_output(stdout: &str) -> ParsedDiff {
             DiffChange::Removed => total_removed += 1,
             _ => total_modified += 1,
         }
+        if too_large {
+            continue;
+        }
+        if entries.len() == cap {
+            too_large = true;
+            entries = Vec::new();
+            continue;
+        }
         entries.push(DiffEntry { path: path.to_string(), change });
     }
 
     entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-    ParsedDiff { entries, total_added, total_removed, total_modified }
+    ParsedDiff { entries, too_large, total_added, total_removed, total_modified }
 }
 
 impl ParsedDiff {
@@ -417,6 +441,7 @@ impl ParsedDiff {
             total_modified: self.total_modified,
             total_children: children.len() as u32,
             children: children.into_iter().skip(offset).take(limit).collect(),
+            too_large: self.too_large,
         }
     }
 }
@@ -461,6 +486,13 @@ impl DiffCache {
         guard.generation = guard.generation.wrapping_add(1);
         guard.entry = None;
     }
+}
+
+/// DiffPage calls this on unmount, so a diff (possibly hundreds of MB) isn't kept after leaving
+/// the page; a `restic diff` still running then can't store its result either.
+#[tauri::command]
+pub fn clear_diff_cache(diff_cache: State<'_, DiffCache>) {
+    diff_cache.clear();
 }
 
 /// Returns one page of `path`'s direct children in the diff between two snapshots, plus the
@@ -2446,7 +2478,7 @@ mod tests {
     use super::{
         build_backup_args, build_exclude_args, build_list_file_args, build_retention_args,
         check_retention_scope, has_effective_retention, non_blank_tags, normalize_pack_size,
-        parse_diff_output, validate_snapshot_id, BackupOptions,
+        parse_diff_output, parse_diff_output_capped, validate_snapshot_id, BackupOptions,
         assemble_warnings, backup_error_fields, classify_backup_exit, files_from_entries,
         completed_outcome, find_missing_sources, normalize_source, parse_backup_error_line, BackupExit,
         WarningCollector, WARNING_CAP, WARNING_MSG_MAX, build_path_scope_args,
@@ -3083,6 +3115,19 @@ mod tests {
         assert_eq!(page.children.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["b", "c"]);
         assert_eq!((page.total_added, page.total_removed, page.total_modified), (2, 1, 1));
         assert!(diff.listing("", 10, 2).children.is_empty());
+    }
+
+    #[test]
+    fn a_diff_over_the_cap_keeps_totals_but_no_entries() {
+        let stdout = "+    /a\n-    /b\nM    /c\n";
+        let at_cap = parse_diff_output_capped(stdout, 3).listing("", 0, 10);
+        assert!(!at_cap.too_large);
+        assert_eq!(at_cap.total_children, 3);
+
+        let over = parse_diff_output_capped(stdout, 2).listing("", 0, 10);
+        assert!(over.too_large);
+        assert!(over.children.is_empty());
+        assert_eq!((over.total_added, over.total_removed, over.total_modified), (1, 1, 1));
     }
 
     #[test]
