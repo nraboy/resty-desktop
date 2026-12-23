@@ -7,7 +7,8 @@
 //! Ignored by default. To run: `cargo test restic_live -- --ignored`
 //! (`RESTIC=/path/to/restic` picks a binary; otherwise `restic` on `PATH`).
 
-use crate::commands::cache::{AppDb, ExcludeFile, FullRepository, RetentionPolicy};
+use crate::commands::cache::{AppDb, BackupPlan, ExcludeFile, FullRepository, RetentionPolicy};
+use crate::commands::purge::build_scope_args;
 use crate::commands::repo::{
     is_lock_error, one_shot_command, parse_raw_data_size, parse_stats_json,
 };
@@ -224,6 +225,31 @@ fn retention_without_tags_is_scoped_to_the_source_paths() {
 
     let expected = vec![elsewhere[0].clone(), elsewhere[1].clone(), new];
     assert_eq!(f.ids(), sorted(expected));
+}
+
+/// restic stores `/x` for a source given as `/x/` but matches `--path` exactly (issue #67).
+#[test]
+#[ignore = "needs a real restic binary"]
+fn a_source_with_a_trailing_slash_still_finds_its_snapshots() {
+    let f = Fixture::new();
+    f.write("src/a", "a");
+    f.write("other/b", "b");
+    let src = format!("{}/", f.path("src"));
+    let _old = f.backup(&[], &[&src]);
+    let new = f.backup(&[], &[&src]);
+    let elsewhere = f.backup(&[], &[&f.path("other")]);
+
+    let plan: BackupPlan = serde_json::from_value(serde_json::json!({
+        "id": "p", "name": "n", "repoId": "r", "paths": [&src], "tags": [], "excludes": []
+    }))
+    .unwrap();
+    let mut args = strings(&["snapshots", "--json"]);
+    args.extend(build_scope_args(&plan).unwrap());
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&f.run(&args)).unwrap();
+    assert_eq!(listed.len(), 2, "purge scope");
+
+    f.retain(&[], &[&src], serde_json::json!({ "keepLast": 1 }));
+    assert_eq!(f.ids(), sorted(vec![new, elsewhere]), "retention scope");
 }
 
 #[test]

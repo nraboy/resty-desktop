@@ -80,6 +80,10 @@ this policy: manual delete, or another plan's retention covering the same snapsh
   source), sent at most 100 per process (Windows command-line length).
 - **`--path` means "all of these paths".** A plan scoped by source paths doesn't match snapshots
   taken before a source was added. Retention behaves the same; the dialog says so.
+- **`--path` is an exact string match** against the path restic stored, which it cleans (`/home/me/`
+  is stored as `/home/me`). Retention and purge both build it through `build_path_scope_args`, which
+  cleans the same way. Before that, an untagged plan with a trailing slash (typically imported from
+  Backrest) matched nothing, and `forget` reported success.
 - **`RESTIC_HOST` is removed** from the environment for every purge call: restic uses it as a
   default `--host` filter. Only the purge strips it, so with it set the dialog's scoped count can
   exceed the cached total.

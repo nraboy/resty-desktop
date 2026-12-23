@@ -14,7 +14,9 @@ use super::repo::{
     ResticAttempt, APPEND_ONLY_REPO_ERROR, READ_ONLY_REPO_ERROR,
 };
 use super::repo_locks::RepoLocks;
-use super::snapshot::{build_exclude_args, build_list_file_args, check_retention_scope, non_blank_tags};
+use super::snapshot::{
+    build_exclude_args, build_list_file_args, build_path_scope_args, check_retention_scope, non_blank_tags,
+};
 use crate::tasks::{emit_cancelling, OperationCtx, TaskKind, TaskOrigin, TaskProgress};
 
 /// At most this many snapshot IDs per `rewrite` process: keeps the command line under Windows'
@@ -150,7 +152,7 @@ pub(crate) fn build_scope_args(plan: &BackupPlan) -> Result<Vec<String>, String>
     if !tags.is_empty() {
         return Ok(vec!["--tag".into(), tags.join(",")]);
     }
-    Ok(plan.paths.iter().flat_map(|p| ["--path".to_string(), p.clone()]).collect())
+    Ok(build_path_scope_args(&plan.paths))
 }
 
 /// The only place `rewrite` args are built. It always carries explicit snapshot IDs, because a
@@ -880,6 +882,11 @@ mod tests {
         p.tags = strings(&["  "]);
         p.paths = vec![];
         assert!(build_scope_args(&p).is_err());
+        #[cfg(unix)]
+        {
+            p.paths = strings(&["/data/"]);
+            assert_eq!(build_scope_args(&p).unwrap(), strings(&["--path", "/data"]));
+        }
     }
 
     #[test]

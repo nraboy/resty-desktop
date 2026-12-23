@@ -515,6 +515,9 @@ proposing a change — several are pinned by a named test or reference a confirm
   `--retry-lock 1m`, since the app's own reads can hold the lock between chunks. Re-running after an
   interrupted run leaves two identical snapshots (new ID), which the message says to delete by
   hand — don't auto-deduplicate
+- Every `--path` filter goes through `build_path_scope_args`: restic matches it exactly against a
+  cleaned path, so a raw `/x/` silently matches no snapshots (retention and purge, issue #67). It must
+  never drop an entry, since fewer filters match more snapshots — see docs/restic.md
 
 ## Import / Export
 

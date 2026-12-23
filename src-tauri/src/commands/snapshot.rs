@@ -1932,6 +1932,33 @@ pub(crate) fn non_blank_tags(tags: &[String]) -> Vec<String> {
     tags.iter().filter(|t| !t.trim().is_empty()).cloned().collect()
 }
 
+/// A source path the way restic records it in a snapshot (Go's `filepath.Abs`: no trailing or
+/// repeated separators, `.` and `..` resolved without touching the disk). `--path` is compared
+/// as an exact string, so `/home/me/` would match none of the snapshots stored as `/home/me`.
+/// Not trimmed (spaces can be part of a name); a relative path is returned as it is.
+fn clean_source_path(path: &str) -> String {
+    use std::path::{Component, Path, PathBuf};
+    let path_ref = Path::new(path);
+    if !path_ref.is_absolute() {
+        return path.to_string();
+    }
+    let mut cleaned = PathBuf::new();
+    for component in path_ref.components() {
+        if component == Component::ParentDir {
+            cleaned.pop();
+        } else {
+            cleaned.push(component);
+        }
+    }
+    cleaned.to_string_lossy().into_owned()
+}
+
+/// One `--path` per source, for `forget` and `snapshots`. Never drops an entry: fewer filters
+/// match more snapshots, and none at all matches the whole repository.
+pub(crate) fn build_path_scope_args(paths: &[String]) -> Vec<String> {
+    paths.iter().flat_map(|p| ["--path".to_string(), clean_source_path(p)]).collect()
+}
+
 /// `prune` appends `--prune`; a repo with `defer_prune` set passes `false` so retention only
 /// forgets and storage is reclaimed by an explicit prune (issue #49).
 pub(crate) fn build_retention_args(
@@ -1953,10 +1980,7 @@ pub(crate) fn build_retention_args(
         args.push("--tag".to_string());
         args.push(tags.join(","));
     } else {
-        for path in paths {
-            args.push("--path".to_string());
-            args.push(path.clone());
-        }
+        args.extend(build_path_scope_args(paths));
     }
 
     // "0 means unset", like limit_upload/limit_download/pack_size — a zero never reaches restic.
@@ -2272,7 +2296,7 @@ mod tests {
         parse_diff_output, validate_snapshot_id, BackupOptions,
         assemble_warnings, backup_error_fields, classify_backup_exit, files_from_entries,
         completed_outcome, find_missing_sources, normalize_source, parse_backup_error_line, BackupExit,
-        WarningCollector, WARNING_CAP, WARNING_MSG_MAX,
+        WarningCollector, WARNING_CAP, WARNING_MSG_MAX, build_path_scope_args,
     };
     use crate::commands::cache::{BackupPlan, ExcludeFile, RetentionPolicy};
 
@@ -2476,6 +2500,45 @@ mod tests {
     fn backup_args_skip_blank_tags() {
         let args = build_backup_args(&strs(&["t", "", "  "]), &strs(&["/a"]), &BackupOptions::default());
         assert_eq!(args, strs(&["backup", "--json", "--tag", "t", "/a"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_paths_are_cleaned_the_way_restic_stores_them() {
+        for (given, stored) in [
+            ("/a/b", "/a/b"),
+            ("/a/b/", "/a/b"),
+            ("/a//b/./", "/a/b"),
+            ("/a/../b", "/b"),
+            ("/../a", "/a"),
+            ("/", "/"),
+            ("/a/name ", "/a/name "),
+            ("rel/", "rel/"),
+            ("", ""),
+        ] {
+            assert_eq!(super::clean_source_path(given), stored, "{given:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn source_paths_are_cleaned_the_way_restic_stores_them() {
+        assert_eq!(super::clean_source_path(r"C:\Users\x\"), r"C:\Users\x");
+        assert_eq!(super::clean_source_path("C:/Users/x/"), r"C:\Users\x");
+        assert_eq!(super::clean_source_path(r"C:\"), r"C:\");
+    }
+
+    #[test]
+    fn path_scope_never_drops_an_entry() {
+        assert_eq!(build_path_scope_args(&strs(&["", "/"])), strs(&["--path", "", "--path", "/"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retention_args_clean_a_trailing_slash() {
+        let args = build_retention_args(&[], &strs(&["/home/user/"]), &all_retention(), true);
+        let i = args.iter().position(|a| a == "--path").expect("--path present");
+        assert_eq!(args[i + 1], "/home/user");
     }
 
     #[test]
