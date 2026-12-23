@@ -310,7 +310,8 @@ struct DiffEntry {
 }
 
 /// Most diff entries kept for browsing (~135 MB per million paths). Above it only the totals
-/// are kept, and DiffPage shows a "too large to browse" notice instead of a partial tree.
+/// are kept, and DiffPage shows a "too large to browse" notice instead of a partial tree, with a
+/// "Browse anyway" that re-runs the diff with `uncapped`.
 const DIFF_ENTRY_CAP: usize = 5_000_000;
 
 /// A whole `restic diff`, parsed once. `entries` is sorted by path, so everything under one
@@ -513,6 +514,7 @@ pub async fn diff_snapshots(
     path: String,
     offset: u32,
     limit: u32,
+    uncapped: bool,
 ) -> Result<DiffListing, String> {
     validate_snapshot_id(&snapshot_a)?;
     validate_snapshot_id(&snapshot_b)?;
@@ -525,7 +527,10 @@ pub async fn diff_snapshots(
     let repo = db.get_full_repo(&repo_id, &key)?;
     let cache_key = format!("{repo_id}\n{}\n{snapshot_a}\n{snapshot_b}", repo.path);
     let cached = match diff_cache.get(&cache_key) {
-        Some(diff) if db.snapshots_listed(&repo_id, &[&snapshot_a, &snapshot_b])? => Some(diff),
+        // A capped diff that hit the cap can't answer "Browse anyway"; anything else is complete.
+        Some(diff) if !(uncapped && diff.too_large) && db.snapshots_listed(&repo_id, &[&snapshot_a, &snapshot_b])? => {
+            Some(diff)
+        }
         _ => None,
     };
 
@@ -557,7 +562,10 @@ pub async fn diff_snapshots(
 
             // Parsing and sorting a multi-million-line diff is real CPU time — keep it off the
             // shared async workers, like the restic call itself.
-            let diff = tauri::async_runtime::spawn_blocking(move || std::sync::Arc::new(parse_diff_output(&stdout)))
+            let diff = tauri::async_runtime::spawn_blocking(move || {
+                let cap = if uncapped { usize::MAX } else { DIFF_ENTRY_CAP };
+                std::sync::Arc::new(parse_diff_output_capped(&stdout, cap))
+            })
                 .await
                 .map_err(|e| e.to_string())?;
             diff_cache.put(generation, cache_key, diff.clone());

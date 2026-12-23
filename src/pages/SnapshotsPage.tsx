@@ -62,7 +62,7 @@ export default function SnapshotsPage() {
   const [snapshotStats, setSnapshotStats] = useState<SnapshotStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState("");
-  const [compare, setCompare] = useState<{ aId: string; bId: string } | null>(null);
+  const [compare, setCompare] = useState<{ source: Snapshot; targetId: string } | null>(null);
   const [remoteAutoRefresh, setRemoteAutoRefresh] = useState(false);
   const [settingsReady, setSettingsReady] = useState(false);
   const [indexStatus, setIndexStatus] = useState<Record<string, string>>({});
@@ -402,7 +402,7 @@ export default function SnapshotsPage() {
   const openCompare = (snap: Snapshot) => {
     const idx = snapshots.findIndex((s) => s.id === snap.id);
     const adjacent = snapshots[idx + 1] ?? snapshots[idx - 1] ?? null;
-    setCompare({ aId: snap.id, bId: adjacent?.id ?? "" });
+    setCompare({ source: snap, targetId: adjacent?.id ?? "" });
   };
 
   // DiffPage reads A→B as older→newer, so "+" always means added in the newer snapshot.
@@ -551,14 +551,6 @@ export default function SnapshotsPage() {
               <Button variant="secondary" onClick={() => setSelectMode(true)}>
                 Select Multiple
               </Button>
-              <Button
-                variant="secondary"
-                onClick={() => openCompare(snapshots[0])}
-                disabled={snapshots.length < 2}
-                title={snapshots.length < 2 ? "Comparing needs at least two snapshots" : "Compare two snapshots"}
-              >
-                Compare…
-              </Button>
               <Button variant="secondary" onClick={refresh} loading={refreshing}>
                 Refresh
               </Button>
@@ -656,10 +648,10 @@ export default function SnapshotsPage() {
                   )}
                   <th className="px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider">ID</th>
                   <th className="px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider">Date</th>
-                  <th className="max-mid:hidden px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider w-[18%]">Host</th>
+                  <th className="max-mid:hidden px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider w-[20%]">Host</th>
                   <th className="hidden wide:table-cell px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider text-right">Size</th>
                   <th className="px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider">Paths</th>
-                  <th className="px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider w-[32%]">Tags</th>
+                  <th className="px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider w-[30%]">Tags</th>
                   {!selectMode && (
                     <th className="px-4 py-3 text-xs text-gray-500 font-medium uppercase tracking-wider w-20 wide:w-auto text-right">Actions</th>
                   )}
@@ -710,7 +702,7 @@ export default function SnapshotsPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-gray-300 whitespace-nowrap">{formatDate(snap.time)}</td>
-                    <td className="max-mid:hidden px-4 py-3 text-gray-400 max-w-0 w-[18%]">
+                    <td className="max-mid:hidden px-4 py-3 text-gray-400 max-w-0 w-[20%]">
                       <TruncatedText text={snap.hostname} className="truncate" />
                     </td>
                     <td
@@ -740,7 +732,7 @@ export default function SnapshotsPage() {
                       </Tooltip>
                     </td>
                     {/* The whole cell opts out of the row click, so a near miss on × or + tag does nothing. */}
-                    <td className="px-4 py-3 max-w-0 w-[32%]" onClick={selectMode ? undefined : (e) => e.stopPropagation()}>
+                    <td className="px-4 py-3 max-w-0 w-[30%]" onClick={selectMode ? undefined : (e) => e.stopPropagation()}>
                       <div className="flex flex-wrap gap-1">
                         {(snap.tags ?? []).map((tag) => (
                           <span
@@ -774,7 +766,8 @@ export default function SnapshotsPage() {
                     </td>
                     {!selectMode && (
                       <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center gap-2 justify-end">
+                        {/* wide:gap-1.5 (with Host 20% / Tags 30%): six labelled actions must leave Host its layout-test floor at 1536px. */}
+                        <div className="flex items-center gap-2 wide:gap-1.5 justify-end">
                           <ActionButton
                             label="Browse"
                             title="Browse files"
@@ -794,7 +787,7 @@ export default function SnapshotsPage() {
                             icon={<SearchIcon className="w-4 h-4" />}
                           />
                           <ActionButton
-                            label="Diff"
+                            label="Compare"
                             title="Compare with another snapshot"
                             tone="yellow"
                             onClick={() => openCompare(snap)}
@@ -1492,35 +1485,33 @@ export default function SnapshotsPage() {
         onClose={() => setCompare(null)}
       >
         <p className="text-sm text-gray-300 mb-4">
-          Pick two snapshots. The older one is the base, so "added" means new in the newer one.
+          Compare <span className="font-mono text-blue-400">{compare?.source.short_id}</span> against:
         </p>
-        {(["aId", "bId"] as const).map((field) => (
-          <div key={field} className="relative mb-4">
-            <select
-              aria-label={field === "aId" ? "Snapshot" : "Compare against"}
-              value={compare?.[field] ?? ""}
-              onChange={(e) => setCompare((prev) => prev && { ...prev, [field]: e.target.value })}
-              className="w-full appearance-none bg-gray-800 border border-gray-700 rounded-md px-3 py-2 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 pr-8"
-            >
-              <option value="" disabled>Select a snapshot…</option>
-              {snapshots.map((s) => (
+        <div className="relative mb-4">
+          <select
+            value={compare?.targetId ?? ""}
+            onChange={(e) => setCompare((prev) => prev && { ...prev, targetId: e.target.value })}
+            className="w-full appearance-none bg-gray-800 border border-gray-700 rounded-md px-3 py-2 text-sm text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500 pr-8"
+          >
+            <option value="" disabled>Select a snapshot…</option>
+            {snapshots
+              .filter((s) => s.id !== compare?.source.id)
+              .map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.short_id} — {formatDate(s.time)} — {s.hostname}
                 </option>
               ))}
-            </select>
-            <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-gray-500"><ChevronDownIcon className="w-4 h-4" /></div>
-          </div>
-        ))}
+          </select>
+          <div className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-gray-500"><ChevronDownIcon className="w-4 h-4" /></div>
+        </div>
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={() => setCompare(null)}>Cancel</Button>
           <Button
-            disabled={!compare?.aId || !compare.bId || compare.aId === compare.bId}
+            disabled={!compare?.targetId}
             onClick={() => {
-              const a = snapshots.find((s) => s.id === compare?.aId);
-              const b = snapshots.find((s) => s.id === compare?.bId);
-              if (!a || !b) return;
-              openDiff(a, b);
+              const target = snapshots.find((s) => s.id === compare?.targetId);
+              if (!compare || !target) return;
+              openDiff(compare.source, target);
               setCompare(null);
             }}
           >

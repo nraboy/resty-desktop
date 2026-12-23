@@ -3386,7 +3386,10 @@ fn parse_snapshot_rows(json: &str) -> Result<Vec<SnapshotRow>, String> {
 pub async fn clear_browse_cache(app: tauri::AppHandle) -> Result<DbSize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.state::<AppDb>();
-        db.clear_cache()
+        let size = db.clear_cache()?;
+        // The parsed diff lives outside AppDb, so clear_cache can't reach it.
+        app.state::<super::snapshot::DiffCache>().clear();
+        Ok(size)
     })
     .await
     .map_err(|e| e.to_string())?

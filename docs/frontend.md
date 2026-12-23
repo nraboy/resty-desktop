@@ -77,7 +77,7 @@ tables (a two-line date/time looked odd). Below `mid` (1152) Logs hides Reposito
 names) can be arbitrarily long, and a fixed `ch` cap can't be right at every window width (tried first:
 two 32ch columns overflowed the Logs table by up to 322px at 1280, and no single cap fits both
 1152 and 1600). So those columns are *shrinkable*: the `<td>`/`<th>` carry `max-w-0` plus a
-percentage `w-[N%]` (Logs Plan 18% below `mid` and 30% from `mid` up / Repository 25%, Snapshots Host 18% / Tags 32%; Browse/
+percentage `w-[N%]` (Logs Plan 18% below `mid` and 30% from `mid` up / Repository 25%, Snapshots Host 20% / Tags 30%; Browse/
 Diff name `w-full` beside fixed-width neighbours) and the content is a `TruncatedText` with `truncate`
 (tag chips: `max-w-full`, inner `truncate min-w-0`). `max-w-0` zeroes the cell's min-content so the
 table never exceeds its container; the percentage is what claims the leftover space; fixed-shape
@@ -301,7 +301,7 @@ Add/open/duplicate/delete repos (Duplicate, a context-menu item, opens the add m
 
 ### `SnapshotsPage.tsx`
 
-**Compare**: four ways in — the row's "Diff" action, the header's "Compare…" (newest snapshot vs. the one before it), the context menu's "Compare with…" (all three open one two-picker modal preselecting the snapshot and its next-older neighbour), and "Compare selected" in the selection banner, enabled at exactly two. Every path goes through `openDiff`, which orders the pair older→newer. The row label is "Diff", not "Compare", so six labelled actions still fit at `wide` (1536px) without squeezing Host below the layout test's floor.
+**Compare**: three ways in — the row's "Compare" action and the context menu's "Compare with…" (both open the single-dropdown "Compare `abc123` against:" modal, preselecting the snapshot's next-older neighbour), and "Compare selected" in the selection banner, enabled at exactly two. Every path goes through `openDiff`, which orders the pair older→newer.
 
 **Filter × multi-select**: selection survives filter changes, so the selection banner and the multi-delete/copy confirmations say how many selected snapshots the filter hides. A filter that matches nothing shows "No matching snapshots", not the first-backup empty state.
 
@@ -330,7 +330,7 @@ File search across every indexed snapshot in a repo at /snapshots/:repoId/search
 
 ### `DiffPage.tsx`
 
-Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; fetches one directory's children at a time from `diff_snapshots` (the backend keeps the whole diff up to 5,000,000 entries; above that it returns totals only and the page shows a "too large to browse" notice — see docs/restic.md), 500 rows per page with "Show N more" for a huge directory (disabled while a directory's first page is loading); a response for a directory the user has already left is dropped; leaving the page calls `clear_diff_cache`; clicking a folder row opens it (#65); summary bar; restore from diff
+Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; fetches one directory's children at a time from `diff_snapshots` (the backend keeps the whole diff up to 5,000,000 entries; above that it returns totals only and the page shows a "too large to browse" notice with a "Browse anyway" button, remembered for that pair only, that re-runs it uncapped — see docs/restic.md), 500 rows per page with "Show N more" for a huge directory (disabled while a directory's first page is loading); a response for a directory the user has already left is dropped; leaving the page calls `clear_diff_cache`; clicking a folder row opens it (#65); summary bar; restore from diff
 
 ### `BackupPlansPage.tsx`
 

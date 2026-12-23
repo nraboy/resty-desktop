@@ -291,8 +291,9 @@ export const cancelBackup = (operationId: string): Promise<void> =>
  *  `restic diff`; the backend keeps the parsed result for the following directories/pages. */
 export const diffSnapshots = (
   repoId: string, snapshotA: string, snapshotB: string, path: string, offset: number, limit: number,
+  uncapped = false,
 ): Promise<DiffListing> =>
-  invoke("diff_snapshots", { repoId, snapshotA, snapshotB, path, offset, limit });
+  invoke("diff_snapshots", { repoId, snapshotA, snapshotB, path, offset, limit, uncapped });
 
 export const clearDiffCache = (): Promise<void> => invoke("clear_diff_cache");
 

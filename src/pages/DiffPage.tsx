@@ -48,6 +48,10 @@ export default function DiffPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [currentPath, setCurrentPath] = useState("");
+  // "Browse anyway" on a diff over the backend's entry cap, remembered for this pair only.
+  const pairKey = `${repoId}/${snapshotA}/${snapshotB}`;
+  const [uncappedPair, setUncappedPair] = useState<string | null>(null);
+  const uncapped = uncappedPair === pairKey;
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: DiffNode } | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<{ path: string; snapshotId: string; isDir: boolean } | null>(null);
   const [targetDir, setTargetDir] = useState("");
@@ -75,12 +79,12 @@ export default function DiffPage() {
     setLoading(true);
     setLoadingMore(false);
     setError("");
-    diffSnapshots(repoId, snapshotA, snapshotB, currentPath, 0, PAGE_SIZE)
+    diffSnapshots(repoId, snapshotA, snapshotB, currentPath, 0, PAGE_SIZE, uncapped)
       .then((data) => { if (!cancelled) setListing({ path: currentPath, data }); })
       .catch((err) => { if (!cancelled) setError(String(err)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [repoId, snapshotA, snapshotB, currentPath]);
+  }, [repoId, snapshotA, snapshotB, currentPath, uncapped]);
 
   const loadMore = async () => {
     if (!repoId || !snapshotA || !snapshotB || !listing || loading) return;
@@ -90,7 +94,7 @@ export default function DiffPage() {
     setLoadingMore(true);
     setError("");
     try {
-      const next = await diffSnapshots(repoId, snapshotA, snapshotB, path, offset, PAGE_SIZE);
+      const next = await diffSnapshots(repoId, snapshotA, snapshotB, path, offset, PAGE_SIZE, uncapped);
       // Append only onto the exact page this request continued from.
       setListing((prev) =>
         prev && prev.path === path && prev.data.children.length === offset
@@ -149,7 +153,7 @@ export default function DiffPage() {
         <Button variant="ghost" size="sm" onClick={() => navigate(`/snapshots/${repoId}`)}>
           ← Snapshots
         </Button>
-        <h1 className="text-xl font-semibold text-gray-100 mt-3">Snapshot Diff</h1>
+        <h1 className="text-xl font-semibold text-gray-100 mt-3">Compare Snapshots</h1>
         <p className="text-sm text-gray-500 mt-0.5 font-mono">
           {shortA} → {shortB}
         </p>
@@ -165,7 +169,7 @@ export default function DiffPage() {
         loading && (
           <div className="flex items-center justify-center py-20 text-gray-500 text-sm">
             <Spinner className="w-6 h-6 mr-2 text-current" />
-            Running diff…
+            Comparing…
           </div>
         )
       ) : (
@@ -191,7 +195,12 @@ export default function DiffPage() {
           ) : result.tooLarge ? (
             <EmptyState
               title="Too large to browse"
-              description="This comparison has too many changes to list. The totals above are complete."
+              description="This comparison has too many changes to list by default. The totals above are complete. Browsing it anyway runs the comparison again and keeps every changed path in memory, about 135 MB per million."
+              action={
+                <Button variant="secondary" loading={loading} onClick={() => setUncappedPair(pairKey)}>
+                  Browse anyway
+                </Button>
+              }
             />
           ) : (
             <>
