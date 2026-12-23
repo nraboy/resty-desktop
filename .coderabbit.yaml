@@ -1,0 +1,118 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit review settings. Project rules live in CLAUDE.md, AGENTS.md and docs/;
+# keep this file pointing at them rather than restating them.
+
+language: en-US
+tone_instructions: >-
+  Be brief and concrete. Lead with data loss, snapshot deletion, secrets and
+  concurrency problems. Say what input or sequence triggers each issue. Skip
+  praise and style nits.
+
+reviews:
+  profile: chill
+
+  # Walkthrough noise
+  poem: false
+  in_progress_fortune: false
+  sequence_diagrams: false
+  suggested_labels: false
+  suggested_reviewers: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    # The default branch (main) is always reviewed; this adds dev.
+    base_branches:
+      - "^dev$"
+
+  # Added to CodeRabbit's defaults, which already skip lock files and images.
+  path_filters:
+    - "!src-tauri/icons/**"
+
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        Before reporting something as a bug or inefficiency, check "Settled
+        decisions" in CLAUDE.md and docs/decisions.md. Do not re-raise a settled
+        trade-off unless this change breaks the reasoning behind it; if it does,
+        name the decision. Do not suggest unrelated refactors, renames,
+        formatting changes or new dependencies.
+        Regressions are the main risk in outside contributions. Review what the
+        change removes or alters, not only what it adds: for each dropped or
+        loosened guard, condition, error path, ordering step or default, say what
+        behavior it protected and whether that still holds. Check other callers
+        of changed functions. Report behavior changes the PR description does not
+        mention.
+    - path: "src-tauri/src/**/*.rs"
+      instructions: >-
+        The most damaging bug in this app is deleting a backup the user wanted to
+        keep. Look hard at changes to forget, retention, prune, purge, copy and
+        mirror: snapshot scope (tags, paths, IDs), read-only and append-only
+        guards, and empty-filter cases that widen the match.
+        Also check: restic secrets go in env vars, never process args; every
+        restic Command sets stdin to null and calls no_console(); an async Tauri
+        command never runs std::process::Command inline; per-repo RepoLocks
+        guards are correct, with no timeout or force-claim on writers; slow
+        database work does not hold the AppDb mutex on an async worker; schema
+        migrations use add_column_ignoring_duplicates.
+    - path: "src/**/*.{ts,tsx}"
+      instructions: >-
+        Check for stale async responses after navigation or lock, and listeners
+        or timers that are never cleaned up. Theme colors must be readable in
+        both light and dark mode (see "Theming" in CLAUDE.md). There is no
+        global store by design.
+    - path: ".github/workflows/**"
+      instructions: >-
+        Check token permissions and untrusted input from forked pull requests.
+        Workflows also run on a self-hosted Gitea runner, so keep the
+        github.server_url guard and avoid parallel matrix jobs.
+
+  pre_merge_checks:
+    custom_checks:
+      - name: "No regression of hardened behavior"
+        mode: warning
+        instructions: >-
+          Compare the change against "Settled decisions" in CLAUDE.md,
+          docs/decisions.md and AGENTS.md. Fail if it removes, bypasses or
+          weakens a safeguard or behavior described there, or edits those files
+          to relax a rule, and the PR description does not say so and why. Name
+          the rule and the changed lines.
+      - name: "Existing tests not weakened"
+        mode: warning
+        instructions: >-
+          Fail if the PR deletes, weakens or adds #[ignore] or .skip to an
+          existing test, or changes CI workflows, tests/ci, package.json scripts
+          or lint and compiler settings so that fewer checks run, and the PR
+          description does not explain why. Adding new tests passes.
+      - name: "Restic behavior tested against real restic"
+        mode: warning
+        instructions: >-
+          Applies only when the PR changes what restic is asked to do for backup,
+          forget, retention, prune, purge or copy (arguments, environment,
+          snapshot selection). Fail if it does so without adding or updating a
+          test in src-tauri/src/restic_live.rs. Otherwise pass.
+
+  tools:
+    # Linting here is deliberately narrow (see CLAUDE.md "Testing"): these would
+    # add style findings the project does not enforce.
+    biome:
+      enabled: false
+    oxc:
+      enabled: false
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    # CLAUDE.md and AGENTS.md are picked up by default; docs/ is not.
+    filePatterns:
+      - files: "docs/decisions.md"
+        applyTo: "src/**,src-tauri/**"
+      - files: "docs/restic.md,docs/concurrency.md,docs/data.md,docs/backend.md"
+        applyTo: "src-tauri/**"
+      - files: "docs/frontend.md"
+        applyTo: "src/**,tests/layout/**"

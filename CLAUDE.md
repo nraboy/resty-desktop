@@ -626,6 +626,9 @@ git push origin v0.0.X
   local Chrome/Chromium (`CHROME_BIN`); skips without one (fails only with `LAYOUT_REQUIRE_BROWSER`). Deliberately
   not run by CI (`test.yml` calls `test:vite`/`test:rust` separately).
 - CI (`.github/workflows/test.yml`) runs on every push that isn't a `v*` tag and on PRs.
+- `.coderabbit.yaml` configures CodeRabbit's first-pass review of GitHub PRs into `main` and `dev`
+  (advisory only, not a gate). It points at this file, `AGENTS.md` and `docs/*.md` instead of
+  restating them, so update its paths and symbol names if those move or are renamed.
 
 ```bash
 npm run typecheck   # tsc --noEmit (tsconfig has strict + noUnusedLocals/Parameters)
