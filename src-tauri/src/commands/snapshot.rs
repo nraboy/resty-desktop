@@ -448,10 +448,16 @@ impl ParsedDiff {
 /// re-run `restic diff`. Keyed by repo id + its current path + both snapshot ids — snapshot ids
 /// are content hashes, so a cached diff can't go stale; `diff_snapshots` additionally re-resolves
 /// the repo and requires both snapshots still listed before reusing it. Holds one diff only: a
-/// huge one is hundreds of MB of paths, and DiffPage shows one pair at a time. Dropped on lock
-/// (`lock_app`) and reset (`reset_app`).
+/// huge one is hundreds of MB of paths, and DiffPage shows one pair at a time. Dropped on lock,
+/// reset, repo edit/removal, snapshot delete, Clear All Cache and leaving DiffPage.
 #[derive(Default)]
-pub struct DiffCache(std::sync::Mutex<DiffCacheInner>);
+pub struct DiffCache {
+    inner: std::sync::Mutex<DiffCacheInner>,
+    /// One gate per cache key with a miss in progress, so a second request for the same pair
+    /// waits and reuses the first's result instead of running `restic diff` again. Other pairs
+    /// don't wait: a huge diff the user gave up on can't be cancelled.
+    in_flight: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+}
 
 #[derive(Default)]
 struct DiffCacheInner {
@@ -464,27 +470,62 @@ struct DiffCacheInner {
 
 impl DiffCache {
     fn generation(&self) -> u64 {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).generation
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).generation
     }
 
     fn get(&self, key: &str) -> Option<std::sync::Arc<ParsedDiff>> {
-        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.entry.as_ref().filter(|(k, _)| k == key).map(|(_, diff)| diff.clone())
     }
 
     fn put(&self, generation: u64, key: String, diff: std::sync::Arc<ParsedDiff>) {
-        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.generation == generation {
             guard.entry = Some((key, diff));
         }
     }
 
     pub fn clear(&self) {
-        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.generation = guard.generation.wrapping_add(1);
         guard.entry = None;
     }
+
+    /// Waits for any miss already in progress for `key`, then holds the gate until dropped.
+    async fn fill_turn(&self, key: &str) -> FillTurn<'_> {
+        let gate = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.to_string())
+            .or_default()
+            .clone();
+        let guard = gate.clone().lock_owned().await;
+        FillTurn { cache: self, key: key.to_string(), gate, guard: Some(guard) }
+    }
 }
+
+struct FillTurn<'a> {
+    cache: &'a DiffCache,
+    key: String,
+    gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for FillTurn<'_> {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut map = self.cache.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        // Only the map and this turn hold the gate: nobody is waiting, so retire it. Waiters
+        // clone it under this same lock, so the count can't rise while it's checked.
+        if map.get(&self.key).is_some_and(|g| std::sync::Arc::ptr_eq(g, &self.gate) && std::sync::Arc::strong_count(g) == 2) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Most children one `diff_snapshots` call returns, whatever `limit` asks for (DiffPage asks for 500).
+const DIFF_PAGE_MAX: u32 = 1_000;
 
 /// DiffPage calls this on unmount, so a diff (possibly hundreds of MB) isn't kept after leaving
 /// the page; a `restic diff` still running then can't store its result either.
@@ -523,17 +564,29 @@ pub async fn diff_snapshots(
     // changes the key.
     let repo = db.get_full_repo(&repo_id, &key)?;
     let cache_key = format!("{repo_id}\n{}\n{snapshot_a}\n{snapshot_b}", repo.path);
-    let cached = match diff_cache.get(&cache_key) {
-        // A capped diff that hit the cap can't answer "Browse anyway"; anything else is complete.
-        Some(diff) if !(uncapped && diff.too_large) && db.snapshots_listed(&repo_id, &[&snapshot_a, &snapshot_b])? => {
-            Some(diff)
-        }
-        _ => None,
+    let lookup = || -> Result<Option<std::sync::Arc<ParsedDiff>>, String> {
+        Ok(match diff_cache.get(&cache_key) {
+            // A capped diff that hit the cap can't answer "Browse anyway"; anything else is complete.
+            Some(diff) if !(uncapped && diff.too_large) && db.snapshots_listed(&repo_id, &[&snapshot_a, &snapshot_b])? => {
+                Some(diff)
+            }
+            _ => None,
+        })
     };
+
+    let mut turn = None;
+    let mut cached = lookup()?;
+    if cached.is_none() {
+        // A request for the same pair may already be running restic: wait for it, then look again.
+        turn = Some(diff_cache.fill_turn(&cache_key).await);
+        cached = lookup()?;
+    }
 
     let diff = match cached {
         Some(diff) => diff,
         None => {
+            // The wait above may have spanned a Lock Now.
+            master_key.get()?;
             let restic_path = super::get_restic_path(&db);
             let task_ctx = OperationCtx::new(
                 app,
@@ -543,13 +596,15 @@ pub async fn diff_snapshots(
                 TaskOrigin::Manual,
                 None,
             );
-            let _rg = repo_locks.read(&repo.path);
+            let read_guard = repo_locks.read(&repo.path);
             let result = run_restic_blocking(
                 repo,
                 vec!["diff".into(), snapshot_a.clone(), snapshot_b.clone()],
                 restic_path,
             )
             .await;
+            // restic is done with the repo; parsing below needn't hold up a forget or retention.
+            drop(read_guard);
 
             match &result {
                 Ok(_) => task_ctx.finished(),
@@ -569,7 +624,9 @@ pub async fn diff_snapshots(
             diff
         }
     };
+    drop(turn);
 
+    let limit = limit.min(DIFF_PAGE_MAX);
     tauri::async_runtime::spawn_blocking(move || diff.listing(&path, offset as usize, limit as usize))
         .await
         .map_err(|e| e.to_string())
@@ -3150,6 +3207,18 @@ mod tests {
         let current = cache.generation();
         cache.put(current, "k".into(), std::sync::Arc::new(parse_diff_output("+    /a\n")));
         assert!(cache.get("k").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_second_miss_for_the_same_pair_waits_and_the_gate_is_retired() {
+        let cache = super::DiffCache::default();
+        let first = cache.fill_turn("pair").await;
+        let same = tokio::time::timeout(std::time::Duration::from_millis(50), cache.fill_turn("pair")).await;
+        assert!(same.is_err(), "the same pair must wait for the miss in progress");
+        drop(cache.fill_turn("other").await); // a different pair doesn't wait
+        drop(first);
+        drop(cache.fill_turn("pair").await);
+        assert!(cache.in_flight.lock().unwrap().is_empty());
     }
 
     // ── mirror queue ─────────────────────────────────────────────────────────
