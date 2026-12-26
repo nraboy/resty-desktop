@@ -201,6 +201,36 @@ fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 
+/// Refuses repository settings that can make restic's helpers run a program. Imports only: a
+/// file may come from someone else, while a path the user types is their own choice.
+fn check_imported_repo<'a>(
+    path: &str,
+    credential_keys: impl IntoIterator<Item = &'a str>,
+) -> Result<(), String> {
+    if let Some(remote) = path.strip_prefix("rclone:") {
+        // `remote,key=value:path` and `:backend,key=value:path` set rclone options (such as
+        // `ssh=<program>`); a leading `-` is read as an rclone flag.
+        let name = remote.split([':', '/']).next().unwrap_or("");
+        if remote.starts_with(':') || remote.starts_with('-') || name.contains(',') {
+            return Err("rclone options in a repository path can't be imported. Remove this \
+                        repository from the file, then add it by hand if you trust it."
+                .to_string());
+        }
+    }
+    for key in credential_keys {
+        let upper = key.to_ascii_uppercase();
+        // The one rclone key allowed: it unlocks an encrypted rclone config and runs nothing.
+        let risky = upper.starts_with("RCLONE_") || upper.starts_with("SSH_");
+        if risky && upper != "RCLONE_CONFIG_PASS" {
+            return Err(format!(
+                "'{key}' can't be imported. Remove it from the file, then add it by hand if you \
+                 trust it."
+            ));
+        }
+    }
+    Ok(())
+}
+
 // ── export ──────────────────────────────────────────────────────────────────
 
 /// Backend backstop for the export passphrase — the same ≥8-character floor
@@ -457,6 +487,8 @@ pub fn import_data(
         let cred_pairs: Vec<(String, String)> =
             credentials.iter().map(|c| (c.key.clone(), c.value.clone())).collect();
         super::backends::validate_credentials(super::backends::detect_kind(&r.path), &cred_pairs)
+            .map_err(|e| format!("Repository '{}': {e}", r.name))?;
+        check_imported_repo(&r.path, cred_pairs.iter().map(|(k, _)| k.as_str()))
             .map_err(|e| format!("Repository '{}': {e}", r.name))?;
         let (cred_nonce, cred_ciphertext) = super::cache::encode_credentials(&key, &credentials)?;
 
@@ -722,6 +754,9 @@ pub fn import_backrest_config(
     let mut repos: Vec<ImportRepo> = Vec::with_capacity(cfg.repos.len());
     let mut repo_id_map: HashMap<String, String> = HashMap::new();
     for r in &cfg.repos {
+        // Backrest's `env` is dropped on import, so only the URI needs checking.
+        check_imported_repo(&r.uri, [""; 0])
+            .map_err(|e| format!("Repository '{}': {e}", r.id))?;
         let mut password = backrest_repo_password(r).into_bytes();
         let (nonce, ciphertext) = crypto::encrypt(&key, &password)?;
         password.zeroize();
@@ -849,6 +884,20 @@ fn backup_plan_from_export(p: &ExportPlan, id: String, name: String, repo_id: St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_refuse_rclone_settings_that_can_run_a_program() {
+        for path in ["rclone::sftp,ssh=x:p", "rclone:remote,ssh=x:p", "rclone:--sftp-ssh=x", "rclone:-x"] {
+            assert!(check_imported_repo(path, [""; 0]).is_err(), "{path}");
+        }
+        for path in ["rclone:remote:path", "rclone:remote:a,b", "rclone:/mnt/a,b", "sftp:u@h:/r", "/a,b"] {
+            assert!(check_imported_repo(path, [""; 0]).is_ok(), "{path}");
+        }
+        for key in ["RCLONE_CONFIG_X_SSH", "rclone_sftp_ssh", "SSH_ASKPASS"] {
+            assert!(check_imported_repo("/r", [key]).is_err(), "{key}");
+        }
+        assert!(check_imported_repo("/r", ["HTTPS_PROXY", "AZURE_ACCOUNT_KEY", "RCLONE_CONFIG_PASS"]).is_ok());
+    }
 
     // ── ExportPlan additive fields ──────────────────────────────────────────
 

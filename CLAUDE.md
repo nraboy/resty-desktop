@@ -231,6 +231,8 @@ synchronous query on a core async-runtime thread starves every other `AppDb`-tou
 Any new command doing DB work slow enough to notice should be `async fn` + `spawn_blocking`.
 Schema migrations use `add_column_ignoring_duplicates` (only "duplicate column name" is
 tolerated; any other failure aborts startup) — never a bare `let _ = conn.execute_batch("ALTER …")`.
+On Unix, `setup()` sets the app data folder to `0700` on every launch (`restrict_to_owner`, `lib.rs`,
+best-effort) so other local users can't read the database.
 
 ## Settled decisions — do not re-flag without reading `docs/decisions.md`
 
@@ -520,6 +522,10 @@ proposing a change — several are pinned by a named test or reference a confirm
 - Every `--path` filter goes through `build_path_scope_args`: restic matches it exactly against a
   cleaned path, so a raw `/x/` silently matches no snapshots (retention and purge, issue #67). It must
   never drop an entry, since fewer filters match more snapshots — see docs/restic.md
+- An imported file is untrusted: `check_imported_repo` (`transfer.rs`) refuses rclone options in a
+  path and `RCLONE_*` (except `RCLONE_CONFIG_PASS`)/`SSH_*` credential keys on import only; typed
+  paths stay free. A source path starting with `-` is passed as `./-…` (`path_argument`), not behind
+  `--`, because the password and TLS flags are appended after the arguments
 
 ## Import / Export
 

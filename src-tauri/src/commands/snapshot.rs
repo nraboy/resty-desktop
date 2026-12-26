@@ -554,6 +554,17 @@ impl From<&BackupPlan> for BackupOptions {
     }
 }
 
+/// A source path as a positional argument. restic reads anything starting with `-` as a flag
+/// (`--password-command=…` runs a program), and paths can come from an imported file.
+/// `./-name` is the same file and can't be a flag.
+fn path_argument(path: &str) -> String {
+    if path.starts_with('-') {
+        format!("./{path}")
+    } else {
+        path.to_string()
+    }
+}
+
 /// Builds the full `restic backup` argument list (everything after the binary name).
 ///
 /// `--exclude-cloud-files` / `--use-fs-snapshot` are emitted only on Windows: restic
@@ -601,7 +612,7 @@ pub(crate) fn build_backup_args(
             args.push("--use-fs-snapshot".to_string());
         }
     }
-    args.extend(paths.iter().cloned());
+    args.extend(paths.iter().map(|p| path_argument(p)));
     args
 }
 
@@ -2351,6 +2362,13 @@ mod tests {
             let i = args.iter().position(|a| a == "--pack-size").expect("flag present");
             assert_eq!(args[i + 1], v.to_string());
         }
+    }
+
+    #[test]
+    fn a_source_path_starting_with_a_dash_is_never_a_flag() {
+        let paths = strs(&["--password-command=x", "-n", "/a", "rel"]);
+        let args = build_backup_args(&[], &paths, &BackupOptions::default());
+        assert_eq!(args, strs(&["backup", "--json", "./--password-command=x", "./-n", "/a", "rel"]));
     }
 
     #[test]

@@ -330,6 +330,20 @@ fn backup_applies_excludes_and_list_files() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a real restic binary"]
+fn a_source_path_that_looks_like_a_flag_runs_nothing() {
+    let f = Fixture::new();
+    f.write("src/a", "a");
+    let marker = f.path("ran");
+    let hostile = format!("--password-command=touch '{marker}'");
+
+    let _ = f.output(&build_backup_args(&[], &[hostile, f.path("src")], &no_options()));
+
+    assert!(!Path::new(&marker).exists(), "restic ran a command taken from a source path");
+}
+
 #[test]
 #[ignore = "needs a real restic binary"]
 fn backup_with_a_missing_source_still_saves_a_snapshot() {
