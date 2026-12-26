@@ -840,18 +840,16 @@ as-is. Don't re-flag or "fix" them without understanding why first:
   this is accepted rather than treated as a blocker. Not fixable without forking `auto-launch` or
   dropping the plugin; `.app_name("resty-desktop")` already removes the space from the *entry
   name*, which is the one part of this we control.
-- **`react-router-dom` stays on the 6.x line — its two current `npm audit` advisories (an open
-  redirect via a backslash in `<Link>`/`useNavigate`, and arbitrary constructor injection via
-  `deserializeErrors()` during SSR hydration) are unreachable here and don't justify the v7
-  migration.** Both need conditions this app never creates: the SSR one needs server-side
-  rendering, which a local Tauri app doesn't do at all; the open-redirect one needs an
-  attacker-controlled navigation target, and no `navigate()`/`<Link to>` call in this codebase is
-  ever built from one — every interpolated path segment (e.g. `` `/snapshots/${repoId}` ``) comes
-  from an internal id already resolved from this app's own data (a repo, plan, or snapshot id),
-  never from a URL query param, `location.search`, or other external input. Re-flagging this from
-  a future `npm audit` run without checking reachability first would push a breaking
-  major-version migration (v7 changes routing APIs across all 12 routed pages) for zero actual
-  risk reduction.
+- **`react-router-dom` stays on the 6.x line — its `npm audit` advisories are unreachable here and
+  don't justify the v7 migration.** As of 2026-12-26 they are: an open redirect via a backslash in
+  `<Link>`/`useNavigate`, a second one via a tab character in `redirect()` paths, constructor
+  injection via `deserializeErrors()` during SSR hydration, and a ReDoS in `matchPath`'s
+  trailing-slash handling. Each needs a condition this app never creates: there is no server-side
+  rendering and no `redirect()` call, and no navigation target or matched URL comes from outside
+  the app — every interpolated path segment (e.g. `` `/snapshots/${repoId}` ``) is an id from this
+  app's own data (repo, plan, schedule or snapshot), never a URL query param or other external
+  input. Re-check reachability when a new advisory appears; don't take on a breaking major-version
+  migration (v7 changes routing APIs across all routed pages) just to clear the audit.
 - **Linux file dialogs use `tauri-plugin-dialog`'s `xdg-portal` feature
   (`default-features = false, features = ["xdg-portal"]`), not the plugin's default `gtk3`
   feature.** Reported by a user: the default GTK file chooser looks and behaves out of place on
