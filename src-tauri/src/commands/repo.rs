@@ -623,7 +623,9 @@ pub async fn add_repo(
 pub async fn remove_repo(app: tauri::AppHandle, repo_id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.state::<AppDb>();
-        db.remove_repo(&repo_id)
+        db.remove_repo(&repo_id)?;
+        app.state::<super::snapshot::DiffCache>().clear();
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -641,10 +643,13 @@ pub async fn rename_repo(
 #[tauri::command]
 pub async fn update_repo_path(
     db: State<'_, AppDb>,
+    diff_cache: State<'_, super::snapshot::DiffCache>,
     repo_id: String,
     new_path: String,
 ) -> Result<(), String> {
-    db.update_repo_path(&repo_id, &new_path)
+    db.update_repo_path(&repo_id, &new_path)?;
+    diff_cache.clear();
+    Ok(())
 }
 
 #[tauri::command]
@@ -668,10 +673,13 @@ pub async fn update_repo_read_only(
 #[tauri::command]
 pub async fn update_repo_insecure_tls(
     db: State<'_, AppDb>,
+    diff_cache: State<'_, super::snapshot::DiffCache>,
     repo_id: String,
     insecure_tls: bool,
 ) -> Result<(), String> {
-    db.set_repo_insecure_tls(&repo_id, insecure_tls)
+    db.set_repo_insecure_tls(&repo_id, insecure_tls)?;
+    diff_cache.clear();
+    Ok(())
 }
 
 #[tauri::command]
@@ -716,6 +724,7 @@ pub async fn get_repo_credentials(
 pub async fn update_repo_secrets(
     db: State<'_, AppDb>,
     master_key: State<'_, MasterKey>,
+    diff_cache: State<'_, super::snapshot::DiffCache>,
     repo_id: String,
     password: Option<String>,
     credentials: Option<Vec<(String, String)>>,
@@ -733,7 +742,11 @@ pub async fn update_repo_secrets(
     let credentials = credentials.map(|creds| {
         creds.into_iter().map(|(key, value)| Credential { key, value }).collect()
     });
-    db.update_repo_secrets(&repo_id, &key, password, credentials)
+    db.update_repo_secrets(&repo_id, &key, password, credentials)?;
+    // A diff cached under the old access must not outlive it: the next request re-runs restic
+    // with what's stored now, so a refused credential stops it like any other comparison.
+    diff_cache.clear();
+    Ok(())
 }
 
 /// Initialise a new restic repository, then persist it.

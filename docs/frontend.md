@@ -77,7 +77,7 @@ tables (a two-line date/time looked odd). Below `mid` (1152) Logs hides Reposito
 names) can be arbitrarily long, and a fixed `ch` cap can't be right at every window width (tried first:
 two 32ch columns overflowed the Logs table by up to 322px at 1280, and no single cap fits both
 1152 and 1600). So those columns are *shrinkable*: the `<td>`/`<th>` carry `max-w-0` plus a
-percentage `w-[N%]` (Logs Plan 18% below `mid` and 30% from `mid` up / Repository 25%, Snapshots Host 18% / Tags 32%; Browse/
+percentage `w-[N%]` (Logs Plan 18% below `mid` and 30% from `mid` up / Repository 25%, Snapshots Host 20% / Tags 30%; Browse/
 Diff name `w-full` beside fixed-width neighbours) and the content is a `TruncatedText` with `truncate`
 (tag chips: `max-w-full`, inner `truncate min-w-0`). `max-w-0` zeroes the cell's min-content so the
 table never exceeds its container; the percentage is what claims the leftover space; fixed-shape
@@ -250,7 +250,7 @@ A `fixed inset-y-0 right-0` overlay drawer, slid in/out with a transform (no ref
 
 ### `types.ts`
 
-Shared TS types: Repository, Snapshot, FileEntry, ResticStats, SnapshotStats, CheckResult, BackupHistoryEntry, BackupQueueSnapshot, BackupRunResult, RestoreProgress, RetentionPolicy, BackupPlan, DiffEntry, DiffResult, NewRepoInput (mirrors repo.rs's NewRepoInput struct), BackupWarning, BackupOutcome, PlanLastRun, DbSize, NotificationSettings, DefaultRetention, Schedule, ExcludeFile, the webhook types (WebhookProvider, WebhookStages, PlanWebhook, WebhookPreview), and the `task` bus contract (TaskEvent, TaskKind, TaskPhase, TaskOrigin, TaskProgress — mirrors tasks.rs); isRemoteRepo() helper; CANCELLED_BACKUP_ERROR sentinel (see snapshot.rs's execute_backup) distinguishing a genuine cancel from a real failure
+Shared TS types: Repository, Snapshot, FileEntry, ResticStats, SnapshotStats, CheckResult, BackupHistoryEntry, BackupQueueSnapshot, BackupRunResult, RestoreProgress, RetentionPolicy, BackupPlan, DiffChange, DiffNode, DiffListing, NewRepoInput (mirrors repo.rs's NewRepoInput struct), BackupWarning, BackupOutcome, PlanLastRun, DbSize, NotificationSettings, DefaultRetention, Schedule, ExcludeFile, the webhook types (WebhookProvider, WebhookStages, PlanWebhook, WebhookPreview), and the `task` bus contract (TaskEvent, TaskKind, TaskPhase, TaskOrigin, TaskProgress — mirrors tasks.rs); isRemoteRepo() helper; CANCELLED_BACKUP_ERROR sentinel (see snapshot.rs's execute_backup) distinguishing a genuine cancel from a real failure
 
 ### `backends.ts`
 
@@ -284,10 +284,6 @@ ThemeProvider + useTheme(); persists to localStorage; applies dark/light/system 
 
 parseCronToSimple/buildCronExpr — pure Simple<->Expert cron helpers, moved out of ScheduleEditPage.tsx (where they were module-private) so they're directly unit-tested (cron.test.ts); round-tripping a parsed expression through buildCronExpr is not byte-identical (zero-padded, e.g. "0 2 * * *" -> "00 02 * * *") — intended, pinned by a test, not a bug
 
-### `difftree.ts`
-
-computeChildren/toSegments — pure tree-building over DiffEntry[] for DiffPage.tsx's directory browser, moved out the same way (where they were module-private) for the same reason (difftree.test.ts)
-
 
 ## pages/
 
@@ -304,6 +300,8 @@ Add/open/duplicate/delete repos (Duplicate, a context-menu item, opens the add m
 **Add/open form polish**: the repository password field is labelled "Repository password" everywhere (add/open/create, edit). A `rest:` URL replaces the freeform credential rows' REST entries with two plain fields, "Server username" and "Server password" (`RestServerLogin`), which read and write the same `RESTIC_REST_USERNAME`/`RESTIC_REST_PASSWORD` rows through the pure `getCredentialValue`/`setCredentialValue` helpers (`backends.ts`) — an existing repo's saved login shows up there unchanged, an emptied field removes its row, the password is kept exactly as typed (see `credentialValue`), and any other stored keys stay in the generic list below (`isRestLoginKey` hides just those two from it). The "+ Add credential" button is not offered for a `rest:` URL — the two fields replace it — but is unchanged for every other backend. Open/Create/Test mark each empty required field in place (`fieldErrors` + `requiredFieldErrors`: red border and a one-line message on Name, the location, or the repository password; cleared as the user edits that field). A one-line summary naming every missing field ("Missing required fields: Name, Repository password.") sits beside the buttons, because Name is at the top of the dialog and scrolls out of view in a short window — without it, clicking Open with Name empty looked like nothing happened; Name is also focused (scrolled into view) when it's the empty one. Test Connection doesn't require a name.
 
 ### `SnapshotsPage.tsx`
+
+**Compare**: three ways in — the row's "Compare" action and the context menu's "Compare with…" (both open the single-dropdown "Compare `abc123` against:" modal, preselecting the snapshot's next-older neighbour), and "Compare selected" in the selection banner, enabled at exactly two. Every path goes through `openDiff`, which orders the pair older→newer.
 
 **Filter × multi-select**: selection survives filter changes, so the selection banner and the multi-delete/copy confirmations say how many selected snapshots the filter hides. A filter that matches nothing shows "No matching snapshots", not the first-backup empty state.
 
@@ -332,7 +330,7 @@ File search across every indexed snapshot in a repo at /snapshots/:repoId/search
 
 ### `DiffPage.tsx`
 
-Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; client-side tree from flat entries; clicking a folder row opens it (#65); summary bar; restore from diff; truncation warning
+Diff viewer at /snapshots/:repoId/diff/:snapshotA/:snapshotB; fetches one directory's children at a time from `diff_snapshots` (the backend keeps the whole diff up to 5,000,000 entries; above that it returns totals only and the page shows a "too large to browse" notice with a "Browse anyway" button, remembered for that pair only, that re-runs it uncapped — see docs/restic.md), 500 rows per page with "Show N more" for a huge directory (disabled while a directory's first page is loading); a response for a directory the user has already left is dropped; leaving the page calls `clear_diff_cache`; clicking a folder row opens it (#65); summary bar; restore from diff
 
 ### `BackupPlansPage.tsx`
 
