@@ -10,8 +10,8 @@ These have come up as apparent inefficiencies during codebase audits and were de
 as-is. Don't re-flag or "fix" them without understanding why first:
 
 - An imported file is untrusted: `check_imported_repo` (`transfer.rs`) refuses rclone options in a
-  path and `RCLONE_*` (except `RCLONE_CONFIG_PASS`)/`SSH_*` credential keys on import only; typed
-  paths stay free. A source path starting with `-` is passed as `./-…` (`path_argument`), not behind
+  path, and any credential name not in `IMPORTABLE_KEYS` (an allowlist, since `HOME` alone redirects
+  rclone to another config), on import and preview only; typed paths and keys stay free. A source path starting with `-` is passed as `./-…` (`path_argument`), not behind
   `--`, because the password and TLS flags are appended after the arguments
 - **`--insecure-tls` is a per-repo, user-acknowledged flag; the recommended fix is trusting the CA in
   the OS store; mixed copy/mirror pairs are refused.** Self-signed `rest-server --tls` endpoints (the

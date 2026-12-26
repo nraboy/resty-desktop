@@ -523,8 +523,8 @@ proposing a change — several are pinned by a named test or reference a confirm
   cleaned path, so a raw `/x/` silently matches no snapshots (retention and purge, issue #67). It must
   never drop an entry, since fewer filters match more snapshots — see docs/restic.md
 - An imported file is untrusted: `check_imported_repo` (`transfer.rs`) refuses rclone options in a
-  path and `RCLONE_*` (except `RCLONE_CONFIG_PASS`)/`SSH_*` credential keys on import only; typed
-  paths stay free. A source path starting with `-` is passed as `./-…` (`path_argument`), not behind
+  path, and any credential name not in `IMPORTABLE_KEYS` (an allowlist, since `HOME` alone redirects
+  rclone to another config), on import and preview only; typed paths and keys stay free. A source path starting with `-` is passed as `./-…` (`path_argument`), not behind
   `--`, because the password and TLS flags are appended after the arguments
 
 ## Import / Export
