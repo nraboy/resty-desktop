@@ -69,7 +69,7 @@ pub fn spawn(app: AppHandle) {
 
 fn next_run(app: &AppHandle) -> Option<Entry<Ctx>> {
     // Nothing new starts while locked.
-    if app.state::<MasterKey>().get().is_err() {
+    if app.state::<MasterKey>().is_locked() {
         cancel_all_queued(app);
         return None;
     }

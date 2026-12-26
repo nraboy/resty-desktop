@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::browse::FileEntry;
 use super::crypto;
@@ -779,39 +779,42 @@ impl IndexHandle {
 
 // ── in-memory master-key state ─────────────────────────────────────────────
 
-pub struct MasterKey(pub Mutex<Option<[u8; 32]>>);
+/// Private field: every read goes through `get`, so no caller can copy the key out unwrapped.
+pub struct MasterKey(Mutex<Option<[u8; 32]>>);
 
 impl MasterKey {
     pub fn new() -> Self {
         MasterKey(Mutex::new(None))
     }
 
-    pub fn get(&self) -> Result<[u8; 32], String> {
-        self.0
-            .lock()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "App is locked — please unlock first".to_string())
+    /// A copy of the key that wipes itself when dropped. Don't dereference it into a plain
+    /// `[u8; 32]`; pass `&key`, which coerces to `&[u8; 32]`.
+    pub fn get(&self) -> Result<Zeroizing<[u8; 32]>, String> {
+        let guard = self.0.lock().map_err(|e| e.to_string())?;
+        match guard.as_ref() {
+            Some(key) => Ok(Zeroizing::new(*key)),
+            None => Err("App is locked — please unlock first".to_string()),
+        }
     }
 
-    /// Lock-state probe that never materializes the key (unlike `get().is_err()`, which would
-    /// copy the 32 key bytes into a temporary nothing zeroizes just to test a boolean).
+    /// Lock-state probe that never copies the key (unlike `get().is_err()`).
     pub fn is_locked(&self) -> bool {
         self.0.lock().map(|g| g.is_none()).unwrap_or(true)
     }
 
-    pub fn set(&self, key: [u8; 32]) -> Result<(), String> {
+    /// Takes a reference so the caller's `Zeroizing` stays the only other copy.
+    pub fn set(&self, key: &[u8; 32]) -> Result<(), String> {
         let mut guard = self.0.lock().map_err(|e| e.to_string())?;
-        if let Some(mut old) = guard.replace(key) {
-            old.zeroize();
-        }
+        guard.zeroize();
+        *guard = Some(*key);
         Ok(())
     }
 
+    /// Wipes the slot in place. Not `take()`: that moves the key out and wipes the moved copy,
+    /// which doesn't guarantee the original bytes in the mutex are erased. zeroize's `Option`
+    /// impl clears the whole slot and leaves it `None`.
     pub fn clear(&self) -> Result<(), String> {
-        let mut guard = self.0.lock().map_err(|e| e.to_string())?;
-        if let Some(mut key) = guard.take() {
-            key.zeroize();
-        }
+        self.0.lock().map_err(|e| e.to_string())?.zeroize();
         Ok(())
     }
 }
@@ -3597,10 +3600,42 @@ mod tests {
     fn master_key_is_locked_reflects_set_and_clear() {
         let mk = MasterKey::new();
         assert!(mk.is_locked());
-        mk.set([0u8; 32]).unwrap();
+        mk.set(&[0u8; 32]).unwrap();
         assert!(!mk.is_locked());
         mk.clear().unwrap();
         assert!(mk.is_locked());
+    }
+
+    #[test]
+    fn master_key_get_returns_the_key_and_fails_once_cleared() {
+        let mk = MasterKey::new();
+        assert!(mk.get().is_err());
+        mk.set(&[1u8; 32]).unwrap();
+        assert_eq!(*mk.get().unwrap(), [1u8; 32]);
+        mk.set(&[2u8; 32]).unwrap(); // rotation replaces the key
+        assert_eq!(*mk.get().unwrap(), [2u8; 32]);
+        mk.clear().unwrap();
+        assert!(mk.get().is_err());
+        mk.clear().unwrap(); // clearing twice is harmless
+        mk.set(&[3u8; 32]).unwrap(); // and it can be unlocked again
+        assert_eq!(*mk.get().unwrap(), [3u8; 32]);
+    }
+
+    #[test]
+    fn dropping_a_key_copy_leaves_the_stored_key_intact() {
+        let mk = MasterKey::new();
+        mk.set(&[7u8; 32]).unwrap();
+        drop(mk.get().unwrap());
+        assert_eq!(*mk.get().unwrap(), [7u8; 32]);
+    }
+
+    /// Compile-time: `get` must keep returning a type that wipes itself.
+    #[test]
+    fn master_key_copies_wipe_on_drop() {
+        fn assert_wipes<T: ZeroizeOnDrop>(_: &T) {}
+        let mk = MasterKey::new();
+        mk.set(&[7u8; 32]).unwrap();
+        assert_wipes(&mk.get().unwrap());
     }
 
     #[test]

@@ -26,8 +26,13 @@ tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
-argon2 = "0.5"
-aes-gcm = "0.10"
+argon2 = { version = "0.5", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+# Not used directly: aes-gcm's `zeroize` feature doesn't reach these two, so they are listed only
+# to turn it on (`aes` is the one that wipes the round keys). Keep both on the versions aes-gcm
+# uses, or the feature lands on a different copy of the crate and does nothing.
+aes = { version = "0.8", features = ["zeroize"] }
+ghash = { version = "0.5", features = ["zeroize"] }
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 cron = "0.12"

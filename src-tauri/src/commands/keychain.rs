@@ -14,7 +14,7 @@
 //! macOS/Windows/Linux) falls through to a stub `mod platform` that reports "unsupported".
 
 use base64::Engine;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const SERVICE: &str = "com.nraboy.restydesktop";
 const ACCOUNT: &str = "master-key";
@@ -35,7 +35,7 @@ static KEYCHAIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) enum LoadOutcome {
     /// Key retrieved. Still UNVERIFIED — the caller must check it against the `master_key`
     /// verification blob before trusting it (see `crypto::decrypt`).
-    Found([u8; 32]),
+    Found(Zeroizing<[u8; 32]>),
     /// Entry genuinely absent (`keyring::Error::NoEntry`). Safe to clear the `auto_unlock`
     /// setting — there is nothing left to auto-unlock with.
     Missing,
@@ -58,7 +58,7 @@ fn decode_stored(stored: &str) -> LoadOutcome {
         bytes.zeroize();
         return LoadOutcome::Unreadable("stored key has the wrong length".to_string());
     }
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(&bytes);
     bytes.zeroize();
     LoadOutcome::Found(key)
@@ -199,7 +199,7 @@ mod tests {
         let key = [7u8; 32];
         let encoded = B64.encode(key);
         match decode_stored(&encoded) {
-            LoadOutcome::Found(k) => assert_eq!(k, key),
+            LoadOutcome::Found(k) => assert_eq!(*k, key),
             _ => panic!("expected Found"),
         }
     }

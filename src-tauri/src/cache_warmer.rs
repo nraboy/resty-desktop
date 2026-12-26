@@ -144,7 +144,7 @@ async fn refresh_all_snapshots(app: &tauri::AppHandle, snapshot_hashes: &mut Has
 /// `compare_exchange` is checked from *inside* that call, so whichever run got there
 /// first proceeds and the other's call returns `Err` immediately — nothing queues.
 async fn maybe_run_cleanup(app: &tauri::AppHandle) {
-    if app.state::<MasterKey>().get().is_err() {
+    if app.state::<MasterKey>().is_locked() {
         return; // locked — nothing should touch the DB automatically until unlock
     }
     // Cheap pre-check to avoid spawning a task we'd immediately abandon — not the real
@@ -210,7 +210,7 @@ async fn index_next(app: &tauri::AppHandle) -> SweepResult {
     let master_key = app.state::<MasterKey>();
     let index_handle = app.state::<IndexHandle>();
 
-    if master_key.get().is_err() {
+    if master_key.is_locked() {
         return SweepResult::Locked;
     }
 

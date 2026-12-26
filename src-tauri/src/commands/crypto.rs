@@ -4,17 +4,18 @@ use aes_gcm::{
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand::RngCore;
+use zeroize::Zeroizing;
 
 const ARGON2_MEM_KIB: u32 = 65536;
 const ARGON2_ITER: u32 = 3;
 const ARGON2_PARA: u32 = 4;
 
-pub fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32], String> {
-    let mut key = [0u8; 32];
+pub fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, String> {
+    let mut key = Zeroizing::new([0u8; 32]);
     let params =
         Params::new(ARGON2_MEM_KIB, ARGON2_ITER, ARGON2_PARA, Some(32)).map_err(|e| e.to_string())?;
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .hash_password_into(password.as_bytes(), salt, key.as_mut_slice())
         .map_err(|e| e.to_string())?;
     Ok(key)
 }
@@ -119,4 +120,12 @@ mod tests {
         assert_ne!(nonce1, nonce2);
     }
 
+    /// Compile-time: fails to build if the `aes` crate's `zeroize` feature (Cargo.toml) is
+    /// dropped, or if our `aes` is no longer the version aes-gcm uses.
+    #[test]
+    fn aes_round_keys_wipe_on_drop() {
+        fn assert_wipes<T: zeroize::ZeroizeOnDrop>() {}
+        assert_wipes::<aes::Aes256>();
+        let _: fn(aes::Aes256) -> Aes256Gcm = Aes256Gcm::from;
+    }
 }

@@ -1105,6 +1105,21 @@ earlier "batch forget rejected as double the work" judgement was wrong. A schedu
   the run twice.
 - **A failed prune doesn't fail the purge**, since the files are already removed.
 
+## No locked memory page for the master key (issue #76)
+
+The issue asked for two things. Wiping the app's key copies was done (limits in docs/data.md). Keeping the
+unlocked key out of swap with a locked page, via the `memsafe` crate, was declined:
+
+- It protects only the resident copy. Repo passwords and credentials are still decrypted into ordinary
+  memory and passed to restic in its environment.
+- `memsafe` aborts the process if it can't re-protect the page after a read, which could kill the app
+  mid-backup. Its own issue #52 lists this as a blocker for long-running daemons.
+- It had no third-party audit when this was decided (December 2026, version 1.1.0).
+- Disk or swap encryption covers swap for every secret, and hibernation too; macOS encrypts swap by
+  default.
+
+Revisit if memsafe #52 is resolved, or if repo passwords stop passing through ordinary memory.
+
 ## Linux GPU Compatibility
 
 `src-tauri/src/gpu_compat.rs` works around a known WebKitGTK/NVIDIA/Wayland crash (`Gdk-Message: Error 71 (Protocol error) dispatching to Wayland display.`, reproduced by users on Fedora + NVIDIA + Wayland) by setting the same env vars Tauri's own [Linux Graphics Issues](https://v2.tauri.app/develop/debug/linux-graphics/) docs recommend, applied via `gpu_compat::apply()` as the first statement of `run()` (`lib.rs`) — before `tauri::Builder::default()`, so it precedes any GTK/WebKit initialization.

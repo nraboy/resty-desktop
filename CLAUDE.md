@@ -461,6 +461,8 @@ proposing a change — several are pinned by a named test or reference a confirm
   instead — see docs/frontend.md
 - Launch-at-login has no `app_settings` row (OS entry is the sole source of truth)
 - Auto-unlock toggle is deliberately not gated on launch-at-login or the tray setting
+- Master-key copies wipe themselves (`Zeroizing`; pass `&key`, never `*key`), but the key is **not** held
+  in a locked memory page: `memsafe` was declined (issue #76) — see docs/decisions.md
 - Auto-unlock is offered on Linux too (D-Bus Secret Service), but explicitly best-effort — it
   degrades to the password prompt whenever the store is absent or locked, never a silent failure.
   Don't reintroduce the kernel keyutils store (genuinely non-persistent, unlike Secret Service)

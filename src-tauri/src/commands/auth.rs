@@ -45,7 +45,7 @@ pub async fn setup_master_password(
     let (nonce, ciphertext) = crypto::encrypt(&key, VERIFICATION_PLAINTEXT)?;
 
     db.store_master_key(&salt, &nonce, &ciphertext)?;
-    master_key.set(key)?;
+    master_key.set(&key)?;
 
     Ok(())
 }
@@ -95,7 +95,7 @@ pub async fn unlock_app(
     let (salt, nonce, ciphertext) = db.load_master_key_row()?;
     let key = crypto::derive_key(&password, &salt)?;
     crypto::decrypt(&key, &nonce, &ciphertext)?;
-    master_key.set(key)?;
+    master_key.set(&key)?;
 
     spawn_stale_lock_cleanup(app);
 
@@ -140,7 +140,7 @@ pub async fn change_master_password(
     let (new_nonce, new_ct) = crypto::encrypt(&new_key, VERIFICATION_PLAINTEXT)?;
 
     db.rotate_master_key(&old_key, &new_key, &new_salt, &new_nonce, &new_ct)?;
-    master_key.set(new_key)?;
+    master_key.set(&new_key)?;
 
     // Rotation derives a brand new key against a brand new salt, so a stored auto-unlock key
     // (if any) is now stale and must be replaced. This runs strictly after the rotation above
@@ -345,7 +345,7 @@ pub async fn try_auto_unlock(
     // launch, when they'll actually be prompted again.
     db.set_setting("auto_unlock_last_version", &app.package_info().version.to_string())?;
 
-    master_key.set(key)?;
+    master_key.set(&key)?;
     spawn_stale_lock_cleanup(app);
 
     Ok(AutoUnlockResult { unlocked: true, reason: String::new() })

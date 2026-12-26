@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::cache::{AppDb, BackupPlan, Credential, ExcludeFile, ImportRepo, MasterKey, PlanWebhook, RetentionPolicy, Schedule};
 use super::crypto;
@@ -345,7 +345,10 @@ pub fn export_data(
 // ── import ──────────────────────────────────────────────────────────────────
 
 /// Derive the export key from the bundle's stored salt + the user's passphrase.
-fn derive_export_key(enc: &ExportEncryption, password: Option<&str>) -> Result<[u8; 32], String> {
+fn derive_export_key(
+    enc: &ExportEncryption,
+    password: Option<&str>,
+) -> Result<Zeroizing<[u8; 32]>, String> {
     let pw = password
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "This export is password-protected. Enter the export passphrase.".to_string())?;
