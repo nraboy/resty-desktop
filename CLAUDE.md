@@ -76,7 +76,6 @@ src/
     styles.ts             # CLICKABLE_CARD_HOVER — the shared hover cue for clickable list cards — see docs/frontend.md
     cron.ts               # parseCronToSimple/buildCronExpr — pure cron helpers, unit-tested
     purge.tsx             # PurgeProvider (owns PurgeDialog above the routes), usePurge, hasPurgeRules
-    difftree.ts           # computeChildren/toSegments — pure tree-building for DiffPage, unit-tested
     breakpoints.test.ts   # Pins Sidebar's `useIsCompact` 1280 query to Tailwind's stock `xl` (and fails if tailwind.config.js overrides it)
     node-stubs.d.ts       # Ambient node:* types for the file-reading tests (the project has no @types/node)
   pages/
@@ -86,7 +85,7 @@ src/
     BrowsePage.tsx        # File tree inside a snapshot; restore, tag management, search entry point; "Show hidden files" remembered in localStorage — see docs/frontend.md
     SearchPage.tsx        # Full-text file search within one snapshot; index state machine — see docs/frontend.md
     RepoSearchPage.tsx    # Full-text file search across every indexed snapshot in a repo; Index All batch — see docs/frontend.md
-    DiffPage.tsx          # Diff viewer between two snapshots; client-side tree, restore from diff
+    DiffPage.tsx          # Diff viewer between two snapshots; per-directory pages from the backend's cached diff, restore from diff — see docs/restic.md
     BackupPlansPage.tsx   # List/run/delete/duplicate plans; filter box; per-plan "Last run" line (newest `backup_history` attempt, manual or scheduled); backup modal (a view onto one queued run, closable any time) — see docs/frontend.md
     BackupPlanEditPage.tsx # Create/edit plan: sources (Paths | List files tabs, `--files-from`; both kept sorted), tags, excludes (Simple | Expert) + exclude pattern files (`--(i)exclude-file`), retention (+ `--keep-tag` exemptions), bandwidth limits, advanced options (pack size; Windows-only cloud-files/VSS flags), webhooks — see docs/frontend.md
     SchedulesPage.tsx     # List schedules; toggle/delete; read-only-repo warnings

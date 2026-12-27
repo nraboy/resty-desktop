@@ -32,7 +32,7 @@ RAII guards, both releasing on `Drop`:
 
 Wired into every shared-lock op (`execute_backup`, `restore_snapshot`, `restore_path`,
 `copy_snapshot`/`mirror_repo` — both src **and** dest — `refresh_snapshots`,
-`get_snapshot_stats`, `diff_snapshots`, `refresh_repo_stats`, `check_repo`,
+`get_snapshot_stats`, `diff_snapshots` (on a `DiffCache` miss only, and only while restic runs — dropped before the parse), `refresh_repo_stats`, `check_repo`,
 `list_files`, `run_full_index` — shared by `index_snapshot`/`index_snapshots_batch` **and** the
 `cache_warmer` auto-sweep — and `cache_warmer`'s own `refresh_all_snapshots` tick) and every exclusive-lock op (`delete_snapshot`, `tag_snapshot`,
 `prune_repo`/`prune_all_repos`, `apply_retention` — covering both callers: `forget_by_plan`
