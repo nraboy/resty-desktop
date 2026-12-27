@@ -277,7 +277,7 @@ export default function DiffPage() {
                                   {node.isDir ? <DirIcon /> : <FileIcon />}
                                   {node.isDir ? (
                                     <button
-                                      onClick={(e) => { e.stopPropagation(); setCurrentPath(node.fullPath); }}
+                                      onClick={(e) => { e.stopPropagation(); if (e.detail <= 1) setCurrentPath(node.fullPath); }}
                                       className="text-gray-200 hover:text-gray-50 transition-colors text-left min-w-0 overflow-hidden"
                                     >
                                       <TruncatedText as="span" text={node.name} className="block truncate" />

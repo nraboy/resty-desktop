@@ -14,7 +14,8 @@ use crate::commands::repo::{
 };
 use crate::commands::snapshot::{
     build_backup_args, build_forget_args, build_retention_args, classify_backup_exit,
-    completed_outcome, summary_snapshot_id, BackupExit, BackupOptions, Snapshot,
+    completed_outcome, parse_diff_output_capped, summary_snapshot_id, BackupExit, BackupOptions,
+    DiffChange, Snapshot,
 };
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -342,6 +343,29 @@ fn a_source_path_that_looks_like_a_flag_runs_nothing() {
     let _ = f.output(&build_backup_args(&[], &[hostile, f.path("src")], &no_options()));
 
     assert!(!Path::new(&marker).exists(), "restic ran a command taken from a source path");
+}
+
+#[test]
+#[ignore = "needs a real restic binary"]
+fn diff_marks_only_a_deleted_folder_as_removed() {
+    let f = Fixture::new();
+    let old = f.write("src/kept/old.txt", "old");
+    f.write("src/kept/stays.txt", "stays");
+    f.write("src/gone/x.txt", "x");
+    let src = f.path("src");
+    let a = f.backup(&[], &[&src]);
+    std::fs::remove_file(old).unwrap();
+    std::fs::remove_dir_all(f.path("src/gone")).unwrap();
+    let b = f.backup(&[], &[&src]);
+
+    let stdout = f.ok(&["diff", &a, &b]);
+    // Paths are as the snapshot stores them, so take the source folder from restic's own line.
+    let line = stdout.lines().find_map(|l| l.strip_suffix("/kept/old.txt")).unwrap();
+    let root = line.split_once(char::is_whitespace).unwrap().1.trim();
+    let listing = parse_diff_output_capped(&stdout, usize::MAX).listing(root, 0, 100);
+    let change = |name: &str| listing.children.iter().find(|n| n.name == name).map(|n| n.change);
+    assert_eq!(change("gone"), Some(DiffChange::Removed));
+    assert_eq!(change("kept"), Some(DiffChange::Modified));
 }
 
 #[test]

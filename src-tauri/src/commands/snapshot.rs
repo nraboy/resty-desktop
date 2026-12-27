@@ -355,7 +355,7 @@ pub struct DiffListing {
 /// into a `ParsedDiff`, keeping at most `cap` entries (totals are always complete). Anything
 /// else (the header, the trailing stats block) is skipped. Pure — no restic call — so it's
 /// tested on captured stdout instead of a real restic binary.
-fn parse_diff_output_capped(stdout: &str, cap: usize) -> ParsedDiff {
+pub(crate) fn parse_diff_output_capped(stdout: &str, cap: usize) -> ParsedDiff {
     let mut too_large = false;
     let mut entries: Vec<DiffEntry> = Vec::new();
     let mut total_added = 0u32;
@@ -401,11 +401,13 @@ impl ParsedDiff {
     /// name, paged by `offset`/`limit`. A child is a directory when restic printed it with a
     /// trailing `/` or something deeper sits under it; a directory's change is the one type
     /// all its entries share, otherwise `Mixed`.
-    fn listing(&self, dir: &str, offset: usize, limit: usize) -> DiffListing {
+    pub(crate) fn listing(&self, dir: &str, offset: usize, limit: usize) -> DiffListing {
         let prefix = format!("{}/", dir.trim_end_matches('/'));
         let start = self.entries.partition_point(|e| e.path.as_str() < prefix.as_str());
         let mut children: Vec<DiffNode> = Vec::new();
         let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        // Folders restic printed a `-` line for themselves: the only ones that are really gone.
+        let mut gone: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for entry in self.entries[start..].iter().take_while(|e| e.path.starts_with(&prefix)) {
             let rest = &entry.path[prefix.len()..];
             let (name, is_dir) = match rest.split_once('/') {
@@ -414,6 +416,9 @@ impl ParsedDiff {
             };
             if name.is_empty() {
                 continue;
+            }
+            if entry.change == DiffChange::Removed && rest.strip_suffix('/') == Some(name) {
+                gone.insert(name);
             }
             if let Some(&i) = index.get(name) {
                 let node = &mut children[i];
@@ -429,6 +434,13 @@ impl ParsedDiff {
                     is_dir,
                     change: entry.change,
                 });
+            }
+        }
+        // Deletions inside a folder don't remove it. Without its own `-` line it's still in the newer
+        // snapshot, so Restore must not take it from the older one.
+        for node in &mut children {
+            if node.is_dir && node.change == DiffChange::Removed && !gone.contains(node.name.as_str()) {
+                node.change = DiffChange::Modified;
             }
         }
         children.sort_by_cached_key(|n| (!n.is_dir, n.name.to_lowercase(), n.name.clone()));
@@ -3241,6 +3253,18 @@ mod tests {
         let children = diff.listing("", 0, 100).children;
         assert_eq!(children[0], node("mixed", "/mixed", true, DiffChange::Mixed));
         assert_eq!(children[1], node("same", "/same", true, DiffChange::Added));
+    }
+
+    #[test]
+    fn listing_calls_a_dir_removed_only_when_restic_removed_the_dir_itself() {
+        let diff = parse_diff_output("-    /kept/old.txt\n-    /gone/\n-    /gone/x.txt\n");
+        assert_eq!(
+            diff.listing("", 0, 100).children,
+            vec![
+                node("gone", "/gone", true, DiffChange::Removed),
+                node("kept", "/kept", true, DiffChange::Modified),
+            ]
+        );
     }
 
     #[test]
