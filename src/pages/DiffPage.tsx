@@ -52,6 +52,9 @@ export default function DiffPage() {
   const pairKey = `${repoId}/${snapshotA}/${snapshotB}`;
   const [uncappedPair, setUncappedPair] = useState<string | null>(null);
   const uncapped = uncappedPair === pairKey;
+  // Bumped by every "Browse anyway" click: after a failure `uncappedPair` is already set, so on its
+  // own a second click would change nothing and never re-run the request.
+  const [attempt, setAttempt] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: DiffNode } | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<{ path: string; snapshotId: string; isDir: boolean } | null>(null);
   const [targetDir, setTargetDir] = useState("");
@@ -84,7 +87,7 @@ export default function DiffPage() {
       .catch((err) => { if (!cancelled) setError(String(err)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [repoId, snapshotA, snapshotB, currentPath, uncapped]);
+  }, [repoId, snapshotA, snapshotB, currentPath, uncapped, attempt]);
 
   const loadMore = async () => {
     if (!repoId || !snapshotA || !snapshotB || !listing || loading) return;
@@ -95,6 +98,8 @@ export default function DiffPage() {
     setError("");
     try {
       const next = await diffSnapshots(repoId, snapshotA, snapshotB, path, offset, PAGE_SIZE, uncapped);
+      // The user has navigated since, so this directory's first page is being (or has been) reloaded.
+      if (listingScope.current !== scope) return;
       // Append only onto the exact page this request continued from.
       setListing((prev) =>
         prev && prev.path === path && prev.data.children.length === offset
@@ -197,7 +202,11 @@ export default function DiffPage() {
               title="Too large to browse"
               description="This comparison has too many changes to list by default. The totals above are complete. Browsing it anyway runs the comparison again and keeps every changed path in memory, about 135 MB per million."
               action={
-                <Button variant="secondary" loading={loading} onClick={() => setUncappedPair(pairKey)}>
+                <Button
+                  variant="secondary"
+                  loading={loading}
+                  onClick={() => { setUncappedPair(pairKey); setAttempt((n) => n + 1); }}
+                >
                   Browse anyway
                 </Button>
               }

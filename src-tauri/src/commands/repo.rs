@@ -2087,15 +2087,27 @@ mod tests {
 
     // ── run_restic_with_timeout / rest hints (fake restic scripts) ──────────
 
-    /// Writes an executable shell script standing in for the restic binary.
+    /// Writes an executable shell script standing in for the restic binary. Every call gets its
+    /// own folder, so two tests passing the same `name` can't write and run one file at once.
+    ///
+    /// A child process does the writing. If this process held the script open for writing, a
+    /// child spawned by a parallel test could inherit that handle, and running the script would
+    /// fail on Linux with "Text file busy".
     #[cfg(unix)]
     fn fake_restic(name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("resty-fake-restic-{}-{name}", std::process::id()));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("resty-fake-restic-{}-{n}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("restic");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\""])
+            .arg(&path)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not write {}", path.display());
         path.to_string_lossy().into_owned()
     }
 
