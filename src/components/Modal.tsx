@@ -16,9 +16,12 @@ interface ModalProps {
   /** Action buttons pinned below the scrolling body, for a dialog tall enough that they'd
    *  otherwise sit below the fold. */
   footer?: React.ReactNode;
+  /** Element to focus on open instead of the close button (`autoFocus` can't do this: the open
+   *  effect below runs after it). Must be a stable `useRef` object. */
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
-export default function Modal({ title, open, onClose, children, maxWidth = "max-w-md", dismissible = true, footer }: ModalProps) {
+export default function Modal({ title, open, onClose, children, maxWidth = "max-w-md", dismissible = true, footer, initialFocusRef }: ModalProps) {
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
@@ -32,11 +35,11 @@ export default function Modal({ title, open, onClose, children, maxWidth = "max-
   useEffect(() => {
     if (!open) return;
     previouslyFocused.current = document.activeElement as HTMLElement | null;
-    closeButtonRef.current?.focus();
+    (initialFocusRef?.current ?? closeButtonRef.current)?.focus();
     return () => {
       previouslyFocused.current?.focus();
     };
-  }, [open]);
+  }, [open, initialFocusRef]);
 
   useEffect(() => {
     if (!open) return;

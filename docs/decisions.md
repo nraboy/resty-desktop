@@ -899,6 +899,10 @@ as-is. Don't re-flag or "fix" them without understanding why first:
   item at the bottom of the sidebar's nav list (`Sidebar`'s `onLock` prop, shared `handleLock` in
   `App.tsx` with the `menu:lock-app` event listener) — because with the menu gone and the
   tray setting off there would otherwise be no way to lock a session short of quitting.
+  The sidebar's Lock asks for confirmation (issue #79: clicked by mistake); the tray and menu
+  "Lock Now" stay instant, since a named menu item is hard to hit by accident and the tray one
+  must not show a hidden window. Moving the button was declined, and there is deliberately no
+  setting to skip the confirmation.
   The locked-state "Reset Application" path is covered by the lock screen's existing
   "Forgot your password?" modal. macOS keeps its system menu bar (it lives in the OS menu
   bar, away from the window — no label-stacking problem, and it's where Mac users expect

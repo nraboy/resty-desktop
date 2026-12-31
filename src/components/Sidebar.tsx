@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { getVersion } from "@tauri-apps/api/app";
 import { LockIcon, ChevronRightIcon } from "./icons";
 import { useActivity, activeTaskCount } from "../lib/activity";
 import ProgressBar from "./ProgressBar";
+import Button from "./Button";
+import Modal from "./Modal";
 
 const navItems = [
   {
@@ -63,8 +65,9 @@ const navItems = [
 ];
 
 interface SidebarProps {
-  /** Locks the session. Only passed when the app is unlocked (Sidebar renders solely in
-   *  App.tsx's unlocked branch), so its presence doubles as that gate. */
+  /** Locks the session immediately; the Lock button asks first. Only passed when the app is
+   *  unlocked (Sidebar renders solely in App.tsx's unlocked branch), so its presence doubles as
+   *  that gate. */
   onLock?: () => void;
   /** Whether the Activity panel is currently shown — drives the status strip's highlight. */
   activityOpen: boolean;
@@ -92,6 +95,10 @@ export default function Sidebar({ onLock, activityOpen, onToggleActivity }: Side
   const [appVersion, setAppVersion] = useState("");
   const compact = useIsCompact();
   const activity = useActivity();
+  // Only this button asks; the tray's and menu bar's "Lock Now" stay instant. Kept here rather than
+  // in App.tsx so a lock from elsewhere unmounts the dialog with the sidebar.
+  const [confirmLock, setConfirmLock] = useState(false);
+  const lockButtonRef = useRef<HTMLButtonElement>(null);
   // Same shared counter the panel's own empty-state derives from (see activity.tsx), so the
   // status strip can never disagree with what the drawer shows. Includes queued batches/mirrors.
   const activityCount = activeTaskCount(activity);
@@ -140,7 +147,7 @@ export default function Sidebar({ onLock, activityOpen, onToggleActivity }: Side
         {navItems.map(renderNavLink)}
         {onLock && (
           <button
-            onClick={onLock}
+            onClick={() => setConfirmLock(true)}
             title="Lock Now"
             aria-label="Lock Now"
             className="flex w-full items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-gray-200 hover:bg-gray-800 transition-colors max-xl:justify-center max-xl:px-0"
@@ -193,6 +200,27 @@ export default function Sidebar({ onLock, activityOpen, onToggleActivity }: Side
           </NavLink>
         </div>
       )}
+
+      <Modal
+        title="Lock Resty Desktop?"
+        open={confirmLock}
+        onClose={() => setConfirmLock(false)}
+        initialFocusRef={lockButtonRef}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmLock(false)}>Cancel</Button>
+            <Button ref={lockButtonRef} onClick={() => { setConfirmLock(false); onLock?.(); }}>Lock</Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm text-gray-400">
+          <p>You&rsquo;ll need your master password to get back in. Any unsaved edits will be lost.</p>
+          <p>
+            A running backup will finish, but its retention won&rsquo;t be applied. Queued backups are
+            cancelled, and scheduled backups won&rsquo;t start until you unlock.
+          </p>
+        </div>
+      </Modal>
     </aside>
   );
 }

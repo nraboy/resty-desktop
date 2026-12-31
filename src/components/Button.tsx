@@ -8,6 +8,7 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
   size?: Size;
   loading?: boolean;
+  ref?: React.Ref<HTMLButtonElement>;
 }
 
 const variantClasses: Record<Variant, string> = {

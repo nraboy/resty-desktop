@@ -54,7 +54,7 @@ src/
     ImportExportCard.tsx  # Settings card: export/import bundle + Backrest config.json — see docs/data.md
     InsecureTlsField.tsx  # "Skip TLS certificate verification (--insecure-tls)" checkbox + tooltip, for `rest:https` paths only — see docs/frontend.md
     Input.tsx             # Labeled input with error state (`invalid` for a red border with no message); optional inline clear
-    Modal.tsx             # Overlay modal dialog; `dismissible={false}` hides the close button, `footer` pins action buttons under the scrolling body
+    Modal.tsx             # Overlay modal dialog; `dismissible={false}` hides the close button, `footer` pins action buttons under the scrolling body, `initialFocusRef` overrides close-button focus
     PurgeDialog.tsx       # "Purge Excluded Files" dialog: dry run → report → purge; can't be dismissed while running — see docs/frontend.md
     ProgressBar.tsx       # Determinate/indeterminate progress bar, shared across modals
     RestServerLogin.tsx   # "Server username" / "Server password" pair shown instead of the generic credential rows for `rest:` URLs — see docs/frontend.md
@@ -62,7 +62,7 @@ src/
     Spinner.tsx           # Shared animated loading spinner
     Tooltip.tsx            # Portal-rendered hover tooltip (@floating-ui/react); ContextMenu's styled sibling — for content hovers only, not icon-button labels (those stay on native title) — see docs/frontend.md and docs/decisions.md
     TruncatedText.tsx     # Text with a native `title` shown only when actually cut off; callers supply the truncation classes (bare `truncate` for free-text cells, `max-xl:truncate` for compact-only ones) — see docs/frontend.md
-    Sidebar.tsx           # Icon rail below 1280px (`max-xl:`); left nav with app icon; "Lock" item at the bottom of the nav list (shared handleLock with tray/menu); a footer status strip below the nav list (not a nav item) toggles the Activity panel, showing "N tasks running"/"No background activity" from activeTaskCount()
+    Sidebar.tsx           # Icon rail below 1280px (`max-xl:`); left nav with app icon; "Lock" item at the bottom of the nav list (confirms, then shared handleLock with tray/menu); a footer status strip below the nav list (not a nav item) toggles the Activity panel, showing "N tasks running"/"No background activity" from activeTaskCount()
     ActivityPanel.tsx     # Right-side overlay drawer surfacing background activity (indexing, running/queued backups, standalone retention, stats, mirrors, purge); opened via the Sidebar's status strip, open state owned by App.tsx; a page click that closes it does nothing else (Sidebar clicks still navigate) — see docs/concurrency.md
   lib/
     types.ts              # Shared TS types (Repository, Snapshot, BackupPlan, etc.); isRemoteRepo() helper
@@ -401,6 +401,8 @@ proposing a change — several are pinned by a named test or reference a confirm
   (`Sidebar`'s `onLock`,
   shared `handleLock` in `App.tsx`); don't reintroduce a Windows menu bar, the File-fold, or hide
   macOS's system menu bar — see docs/decisions.md
+- Only the sidebar's Lock asks for confirmation (issue #79); tray and menu "Lock Now" lock at once.
+  Don't move the button or add a setting to skip the dialog — see docs/decisions.md
 - `--exclude-cloud-files`/`--use-fs-snapshot` are emitted only on Windows (`build_backup_args`), even
   though restic 0.19 accepts the former on macOS — gated on what the 0.17 minimum supports, since
   distro restic lags (Ubuntu ships 0.18.x) and an unknown flag fails the whole backup; see
